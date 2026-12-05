@@ -38,6 +38,7 @@ PLACES_FIELD_MASK = ",".join(
         "places.businessStatus",
         "places.types",
         "places.photos",
+        "places.editorialSummary",
     ]
 )
 
@@ -45,7 +46,11 @@ CATEGORY_QUERIES: dict[str, str] = {
     "venue": "wedding venue",
     "catering": "wedding catering",
     "photography": "wedding photographer",
-    "decor": "wedding florist decor",
+    "decor": "wedding florist",
+    "decorator": "wedding decorator",
+    "planner": "wedding planner",
+    "lighting": "event lighting rental",
+    "rentals": "event furniture rentals",
 }
 
 
@@ -71,6 +76,7 @@ class VendorCandidate:
     source_url: str | None = None
     price_level: str | None = None
     business_status: str | None = None
+    description: str | None = None  # Google editorialSummary text
     photo_name: str | None = None  # Places photo resource name
     photo_attribution: str | None = None  # required by Google when the photo is shown
     image_url: str | None = None  # resolved, key-free photo URL
@@ -141,6 +147,7 @@ class GooglePlacesProvider(DiscoveryProvider):
                     price_level=p.get("priceLevel"),
                     business_status=p.get("businessStatus"),
                     tags=list(p.get("types") or []),
+                    description=(p.get("editorialSummary") or {}).get("text"),
                     **self._photo_fields(p),
                 )
             )

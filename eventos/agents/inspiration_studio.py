@@ -55,7 +55,7 @@ COLLECTION_SYSTEM = (
     "venue_preferences, common_patterns (what repeats across images), conflicts (images or elements that "
     "pull in different directions), recommendations (3-5 concrete design suggestions), uncertainties "
     "(what the images do not show clearly), confidence (0 to 1). List items are short phrases. Base every "
-    "statement on the images; use [] when nothing applies."
+    "statement on the images; use [] when nothing applies. Keep each list to at most 5 items."
 )
 
 FILLER = {"find", "show", "me", "some", "inspiration", "inspirations", "ideas", "idea", "for", "my", "a", "an",
@@ -71,6 +71,33 @@ DIRECTION_DIMENSIONS = ("decor", "venue", "palette", "flowers")
 
 
 EVENT_WORDS = {"wedding", "reception", "party", "birthday", "gala", "event", "corporate", "conference"}
+
+
+# "I have no idea what I want": one photo per distinct aesthetic, so the first round shows variety.
+EXPLORE_STYLES: dict[str, list[tuple[str, str]]] = {
+    "wedding": [("Traditional Indian", "indian wedding decoration"), ("Modern minimalist", "minimalist wedding table"),
+                ("Luxury floral", "luxury wedding flowers decoration"), ("Garden", "garden wedding ceremony"),
+                ("Royal", "royal wedding hall decoration"), ("Rustic", "rustic wedding decoration"),
+                ("Beach", "beach wedding"), ("Boho", "boho wedding decor"), ("Vintage", "vintage wedding table"),
+                ("Classic white", "white wedding flowers decoration")],
+    "birthday": [("Balloon party", "birthday balloons decoration"), ("Elegant dinner", "birthday dinner table"),
+                 ("Boho", "boho party decoration"), ("Garden picnic", "garden party picnic"),
+                 ("Neon glow", "neon party lights"), ("Pastel dessert table", "pastel party dessert table")],
+    "corporate": [("Gala dinner", "gala dinner table"), ("Modern conference", "conference stage"),
+                  ("Cocktail reception", "cocktail party event"), ("Garden reception", "outdoor event reception"),
+                  ("Minimal branded", "minimal event decoration")],
+}
+EXPLORE_STYLES["conference"] = EXPLORE_STYLES["corporate"]
+EXPLORE_STYLES["other"] = EXPLORE_STYLES["birthday"]
+
+# Tags that say nothing about style (used to clean the tags-only fallback profile).
+GENERIC_TAG_WORDS = {"wedding", "bride", "groom", "marriage", "couple", "love", "people", "man", "woman", "dress",
+                     "gown", "model", "photography", "background", "wallpaper", "beautiful", "celebration",
+                     "married", "romance", "romantic", "happy", "portrait", "nature", "lying", "modeling"}
+
+REFINABLE = {"theme": "theme", "colors": "color_palette", "color": "color_palette", "palette": "color_palette",
+             "flowers": "flowers", "decor": "decor_elements", "venue": "venue_preferences",
+             "lighting": "lighting", "aesthetic": "overall_aesthetic", "tables": "table_settings"}
 
 
 class StudioError(RuntimeError):
@@ -419,6 +446,118 @@ class InspirationStudio:
         board = board.model_copy(update={"selected_images": [self.refresh(i) for i in board.selected_images]})
         return StudioResult(board=board)
 
+    def explore(self, event_id: str, brief: EventBrief | None) -> StudioResult:
+        """Diverse first round for users with no idea yet: one photo from each of 5 aesthetics."""
+        provider = self._require_provider()
+        board = self.repo.get_mood_board(event_id)
+        etype = brief.event_type.value if brief and brief.event_type else "wedding"
+        styles = EXPLORE_STYLES.get(etype, EXPLORE_STYLES["wedding"])
+        done = sum(1 for h in board.exploration_history if h.get("mode") == "explore")
+        start = (done * BATCH_SIZE) % len(styles)
+        picked = [styles[(start + i) % len(styles)] for i in range(min(BATCH_SIZE, len(styles)))]
+        seen = self._seen_keys(event_id, board)
+        vocab = EVENT_VOCAB.get(etype, EVENT_VOCAB["wedding"])
+        results, notes = [], []
+        for label, query in picked:
+            try:
+                hits = provider.search(query, page=1, per_page=10)
+            except ImageProviderError as exc:
+                raise StudioError(f"{exc}. Your mood board is unchanged.") from exc
+            fresh = [h for h in hits if h.key not in seen and h.key not in {r.key for r in results}]
+            if not fresh:
+                notes.append(f"No new photos for {label}.")
+                continue
+            best = max(fresh, key=lambda i: self._relevance(i, set(query.split()), vocab))
+            results.append(best.model_copy(update={"label": label}))
+        if not results:
+            raise StudioError("I couldn't load inspiration photos right now. Your mood board is unchanged.")
+        last = self.repo.list_rounds(event_id)
+        rnd = DiscoveryRound(event_id=event_id, round_no=(last[-1].round_no + 1) if last else 1,
+                             mode=DiscoveryMode.EXPLORE, query=" | ".join(label for label, _ in picked),
+                             provider=provider.name, results=results, notes=notes)
+        self.repo.save_round(rnd)
+        board.current_round_no = rnd.round_no
+        board.exploration_history.append({"round_no": rnd.round_no, "mode": "explore", "query": rnd.query,
+                                          "reference": None, "variation": None})
+        return StudioResult(board=self.repo.save_mood_board(board), round=rnd)
+
+    def continue_browsing(self, event_id: str, brief: EventBrief | None) -> StudioResult:
+        """Next batch for the current round's search (or the next set of aesthetics)."""
+        board = self.repo.get_mood_board(event_id)
+        rnd = self.repo.get_round(event_id, board.current_round_no) if board.current_round_no else None
+        if rnd is None:
+            return self.explore(event_id, brief)
+        if rnd.mode == DiscoveryMode.EXPLORE:
+            return self.explore(event_id, brief)
+        etype = brief.event_type.value if brief and brief.event_type else "wedding"
+        return self._new_round(event_id, board, DiscoveryMode.CONTINUE, rnd.query, rnd.reference_image,
+                               rnd.reference_attributes, rnd.variation, event_type=etype)
+
+    def refine(self, event_id: str, changes: dict[str, str]) -> StudioResult:
+        """Apply the user's corrections to the style profile (requires re-confirmation)."""
+        board = self.repo.get_mood_board(event_id)
+        p = board.style_profile
+        if p is None:
+            raise StudioError("Finish your mood board first, then refine the style.")
+        updates: dict = {}
+        applied = []
+        for key, value in changes.items():
+            field_name = REFINABLE.get(key.strip().lower(), key if key in StudioStyleProfile.model_fields else None)
+            if not field_name or not str(value).strip():
+                continue
+            if isinstance(getattr(p, field_name), list):
+                updates[field_name] = [v.strip() for v in re.split(r",|\band\b", str(value)) if v.strip()]
+            else:
+                updates[field_name] = str(value).strip()
+            applied.append(f"{key}: {value}")
+        notes = str(changes.get("notes") or "").strip()
+        if notes:
+            llm_updates = self._llm_refine(p.model_copy(update=updates), notes)
+            if llm_updates:
+                updates.update(llm_updates)
+                applied.append(f"note: {notes} (applied to {', '.join(llm_updates)})")
+            else:
+                applied.append(f"note: {notes}")
+        if not applied:
+            raise StudioError("Tell me what to change, e.g. `refine colors: emerald, gold`.")
+        board.style_profile = p.model_copy(update={**updates, "confirmed": False,
+                                                   "corrections": p.corrections + applied})
+        board = self.repo.save_mood_board(board)
+        return StudioResult(board=board, profile=board.style_profile, message="Updated: " + "; ".join(applied))
+
+    def _llm_refine(self, p: StudioStyleProfile, note: str) -> dict:
+        """Apply a free-text correction ("more pastel, add peonies") to the profile fields via the LLM."""
+        if self.llm is None or not getattr(self.llm, "available", False):
+            return {}
+        allowed = ["theme", "overall_aesthetic", "color_palette", "flowers", "decor_elements", "lighting",
+                   "venue_preferences", "table_settings", "stage_and_entrance"]
+        current = p.model_dump(include=set(allowed))
+        try:
+            data = self.llm.complete_json(
+                "You update a wedding style profile from the client's correction. Return JSON containing ONLY the "
+                "fields that change, with their full new values (lists stay lists of short phrases). Keep "
+                "everything the correction does not mention.",
+                f"Current profile: {current}\nCorrection: {note}", max_tokens=600)
+        except Exception:  # noqa: BLE001 - the note is still recorded
+            return {}
+        out = {}
+        for k, v in data.items():
+            if k not in allowed:
+                continue
+            if isinstance(current[k], list) and isinstance(v, list):
+                out[k] = clean_phrases(v, max_words=6) or current[k]
+            elif isinstance(v, str) and v.strip():
+                out[k] = v.strip()
+        return {k: v for k, v in out.items() if v != current[k]}
+
+    def confirm(self, event_id: str) -> StudioResult:
+        board = self.repo.get_mood_board(event_id)
+        if board.style_profile is None:
+            raise StudioError("Finish your mood board first so I can analyze it.")
+        board.style_profile = board.style_profile.model_copy(update={"confirmed": True})
+        board = self.repo.save_mood_board(board)
+        return StudioResult(board=board, profile=board.style_profile)
+
     # ------------------------------------------------------------ finish
     def finish(self, event_id: str) -> StudioResult:
         board = self.repo.get_mood_board(event_id)
@@ -480,9 +619,11 @@ class InspirationStudio:
 
     @staticmethod
     def _profile_from_tags(images: list[SavedImage]) -> StudioStyleProfile:
-        counts = Counter(t.lower() for i in images for t in i.tags)
+        counts = Counter(t.lower() for i in images for t in i.tags
+                         if not set(_words(t)) & GENERIC_TAG_WORDS)
         common = [t for t, _ in counts.most_common(8)]
-        return StudioStyleProfile(theme=" ".join(common[:2]).title() or None, common_patterns=common,
+        return StudioStyleProfile(theme=(" ".join(common[:2]).title() + " Style") if common else None,
+                                  common_patterns=common,
                                   uncertainties=["Built from image tags only; the images were not visually analyzed."],
                                   analysis_mode="metadata_only", skipped_image_keys=[i.key for i in images])
 

@@ -12,11 +12,23 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import Any
 
 from eventos.agents.budget import BudgetAgent, BudgetReport, allocate, fmt_usd
 from eventos.agents.compatibility import CompatibilityEngine, overall_status
 from eventos.agents.contingency import ContingencyAgent, ReplacementPlan
 from eventos.agents.coordination import CoordinationAgent, CoordinationReport
+from eventos.agents.design_execution import (
+    DESIGN_CATEGORIES,
+    collect_evidence,
+    dedupe_across_categories,
+    estimate_design,
+    evaluate_design,
+    score_style,
+    style_summary,
+    style_terms,
+    vendor_style_brief,
+)
 from eventos.agents.event_understanding import (
     EventUnderstandingAgent,
     UnderstandingResult,
@@ -27,7 +39,7 @@ from eventos.agents.inspiration import (
     theme_from_styles,
 )
 from eventos.agents.inspiration_studio import InspirationStudio, StudioResult
-from eventos.agents.negotiation import NegotiationAgent
+from eventos.agents.negotiation import NegotiationAgent, draft_design_inquiry
 from eventos.agents.quotation import QuotationAgent, QuoteComparison, normalize
 from eventos.agents.vendor_discovery import (
     ALL_CATEGORIES,
@@ -112,6 +124,20 @@ class DecisionOutcome:
     approval: Approval
     applied: bool
     messages: list[str]
+
+
+@dataclass
+class DesignPlan:
+    profile: Any
+    style_summary: str
+    shortlist: dict[str, list[Vendor]]
+    picks: dict[str, Vendor]
+    compatibility: list[CompatibilityResult]
+    estimate: Any
+    inquiries: list[Negotiation]
+    approval: Approval | None
+    notes: list[str]
+    sources: dict[str, str]
 
 
 @dataclass
@@ -291,6 +317,10 @@ class EventOSCore:
             "remove": lambda: self.studio.remove(event_id, kw["image"]),
             "round": lambda: self.studio.go_to_round(event_id, kw.get("round_no"), kw.get("offset", 0)),
             "board": lambda: self.studio.board(event_id),
+            "explore": lambda: self.studio.explore(event_id, brief),
+            "continue": lambda: self.studio.continue_browsing(event_id, brief),
+            "refine": lambda: self.studio.refine(event_id, kw.get("changes", {})),
+            "confirm": lambda: self.studio.confirm(event_id),
         }
         try:
             return await run_step(self.repo, "inspiration_studio", action, event_id, fns[action], timeout_s=90)
@@ -299,8 +329,8 @@ class EventOSCore:
                 raise UserInputError(exc.error.split(": ", 1)[-1]) from exc
             raise
 
-    async def finish_mood_board(self, event_id: str) -> tuple[StudioResult, PlanOverview | None]:
-        """Analyze the whole board, hand the profile to EventOS, then run the coordinated plan."""
+    async def finish_mood_board(self, event_id: str) -> StudioResult:
+        """Analyze the whole board into a style profile. Vendor work waits for the user's confirmation."""
         try:
             result: StudioResult = await run_step(self.repo, "inspiration_studio", "finish", event_id,
                                                   lambda: self.studio.finish(event_id), timeout_s=150)
@@ -308,12 +338,85 @@ class EventOSCore:
             if "StudioError" in exc.error:
                 raise UserInputError(exc.error.split(": ", 1)[-1]) from exc
             raise
-        profile = self.inspiration._finish(InspirationStudio.to_inspiration_profile(event_id, result.profile))
-        self.repo.save_inspiration(profile)
-        self._apply_inspiration_to_brief(event_id, profile)
-        brief = self.repo.get_event(event_id)
-        plan = await self.plan(event_id) if brief.is_complete() else None
-        return result, plan
+        self._sync_style_to_event(event_id, result.profile)
+        return result
+
+    def _sync_style_to_event(self, event_id: str, profile) -> None:
+        insp = self.inspiration._finish(InspirationStudio.to_inspiration_profile(event_id, profile))
+        self.repo.save_inspiration(insp)
+        self._apply_inspiration_to_brief(event_id, insp)
+
+    async def refine_style(self, event_id: str, changes: dict[str, str]) -> StudioResult:
+        result = await self.studio_action(event_id, "refine", changes=changes)
+        self._sync_style_to_event(event_id, result.profile)
+        return result
+
+    async def confirm_style_and_execute(self, event_id: str) -> DesignPlan:
+        """User approved the interpretation: run the design-execution workflow."""
+        await self.studio_action(event_id, "confirm")
+        return await self.execute_design(event_id)
+
+    async def execute_design(self, event_id: str) -> DesignPlan:
+        ctx = self._ctx(event_id)
+        brief = ctx.brief
+        board = self.repo.get_mood_board(event_id)
+        profile = board.style_profile
+        if profile is None or not profile.confirmed:
+            raise UserInputError("Finish your mood board and confirm the style first.")
+        if not brief.location:
+            raise UserInputError("Which city is the event in? I need it to find vendors near you.")
+        search_brief = brief.model_copy(update={"guest_count": brief.guest_count or 100})
+        notes: list[str] = []
+        disc: DiscoveryResult = await run_step(
+            self.repo, "vendor_discovery", "discover_design", event_id,
+            lambda: self.discovery.discover(search_brief, ctx.inspiration, DESIGN_CATEGORIES), timeout_s=90, retries=1)
+        notes += disc.notes
+        if set(disc.source_used.values()) == {"demo"}:
+            notes.append("No live vendor search configured (GOOGLE_MAPS_API_KEY): only DEMO florists are available; "
+                         "decorators, planners, lighting and rentals need live search.")
+        by_cat = dedupe_across_categories({c: [v for v in vs if not v.excluded_reason] for c, vs in disc.vendors.items()})
+        all_vendors = [v for vs in by_cat.values() for v in vs[:6]]
+        evidence = await run_step(self.repo, "vendor_discovery", "style_evidence", event_id,
+                                  lambda: collect_evidence(all_vendors), timeout_s=60)
+        terms = style_terms(profile)
+        shortlist: dict[str, list[Vendor]] = {}
+        for cat, vs in by_cat.items():
+            scored = [score_style(v, evidence.get(v.vendor_id, []), terms) for v in vs[:6]]
+            scored.sort(key=lambda v: v.style_score, reverse=True)
+            shortlist[cat] = [self.repo.upsert_vendor(v) for v in scored[:3]]
+        picks = {c: vs[0] for c, vs in shortlist.items() if vs}
+        venue = ctx.selected_vendor("venue")
+        compat = evaluate_design(brief, profile, venue, picks)
+        if venue is None:
+            notes.append("No venue selected yet: venue rules for installations and candles are unverified.")
+        allocation = allocate(brief.budget)["decor"] if brief.budget else None
+        estimate = estimate_design(profile, brief, allocation)
+        style = style_summary(profile, brief.event_type.value if brief.event_type else "event")
+        details = [x for x in (
+            f"Colors: {', '.join(profile.color_palette[:4])}" if profile.color_palette else None,
+            f"Flowers: {', '.join(profile.flowers[:3])}" if profile.flowers else None,
+            f"Decor: {', '.join(profile.decor_elements[:4])}" if profile.decor_elements else None,
+            f"Lighting: {profile.lighting}" if profile.lighting else None,
+            f"Guests: {brief.guest_count}" if brief.guest_count else None) if x]
+        vendor_style = vendor_style_brief(profile)
+        inquiries = [self.repo.save_negotiation(draft_design_inquiry(brief, v, vendor_style, details))
+                     for v in picks.values()]
+        approval = None
+        if inquiries:
+            approval = self._new_approval(
+                event_id, ApprovalAction.SEND_INQUIRIES, f"Send {len(inquiries)} design inquiries",
+                [f"To: {n.vendor_name}" for n in inquiries]
+                + ["Email delivery is not configured: approving marks them ready; nothing is sent automatically."],
+                {"negotiation_ids": [n.negotiation_id for n in inquiries]}, supersede_key="design_inquiries")
+        board.execution = {
+            "shortlist": {c: [v.vendor_id for v in vs] for c, vs in shortlist.items()},
+            "estimate_total": str(estimate.total), "tier": estimate.tier,
+            "inquiries": [n.negotiation_id for n in inquiries],
+            "approval_id": approval.approval_id if approval else None,
+        }
+        self.repo.save_mood_board(board)
+        return DesignPlan(profile, style, shortlist, picks, compat, estimate, inquiries, approval, notes,
+                          dict(disc.source_used))
 
     # ----------------------------------------------------------- 3. discovery
     async def discover_vendors(self, event_id: str, source: str | None = None,
@@ -544,6 +647,7 @@ class EventOSCore:
             ApprovalAction.BOOK_VENDOR: self._apply_booking,
             ApprovalAction.SEND_NEGOTIATION: self._apply_negotiation,
             ApprovalAction.APPLY_REPLACEMENT: self._apply_replacement,
+            ApprovalAction.SEND_INQUIRIES: self._apply_inquiries,
         }[approval.action]
         messages = await run_step(self.repo, "approvals", f"apply_{approval.action.value}", event_id,
                                   lambda: handler(approval))
@@ -601,6 +705,25 @@ class EventOSCore:
                      f"(saves ${before - after:,.2f}). Target was ${neg.target_price:,.2f}.",
                      "The counter-offer is now the active (simulated) quote. Nothing has been booked."]
         self.repo.save_negotiation(neg)
+        return msgs
+
+    def _apply_inquiries(self, approval: Approval) -> list[str]:
+        sent, not_sent = [], []
+        for nid in approval.payload.get("negotiation_ids", []):
+            neg = self.repo.get_negotiation(nid)
+            vendor = self.repo.get_vendor(neg.vendor_id)
+            contact = neg.delivery_note
+            neg, result = self.negotiation.send(neg, vendor)
+            self.repo.save_negotiation(neg.model_copy(update={"delivery_note": f"{result.detail} {contact or ''}".strip()}))
+            (sent if result.delivered else not_sent).append(f"{vendor.name} ({contact or 'no contact'})")
+        msgs = []
+        if sent:
+            msgs.append("Sent (provider confirmed): " + "; ".join(sent))
+        if not_sent:
+            msgs.append("Approved but NOT sent, because no email provider is configured. Contact them directly: "
+                        + "; ".join(not_sent))
+        msgs.append("No vendor replies exist yet. EventOS will not invent any; paste a reply with "
+                    "`quote from <vendor>: <text>` when you receive one.")
         return msgs
 
     def _apply_replacement(self, approval: Approval) -> list[str]:

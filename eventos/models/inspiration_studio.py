@@ -13,6 +13,8 @@ from eventos.models.event import new_id, utcnow
 
 class DiscoveryMode(str, Enum):
     SEARCH = "search"  # initial natural-language search
+    EXPLORE = "explore"  # "I have no idea": one image from each of several distinct aesthetics
+    CONTINUE = "continue"  # next batch for the same query
     MORE_LIKE_THIS = "more_like_this"
     DIFFERENT_DIRECTION = "different_direction"
 
@@ -26,6 +28,7 @@ class StudioImage(BaseModel):
     source_url: str  # provider page for attribution
     tags: list[str] = Field(default_factory=list)
     caption: str | None = None  # provider title, when it has one (Openverse)
+    label: str | None = None  # aesthetic it represents (explore rounds)
     photographer: str | None = None
     photographer_url: str | None = None
     license: str | None = None  # e.g. "Pixabay Content License", "CC BY 2.0"
@@ -37,6 +40,8 @@ class StudioImage(BaseModel):
         return f"{self.provider}:{self.image_id}"
 
     def title(self) -> str:
+        if self.label:
+            return self.label
         if self.caption:
             return self.caption[:60]
         return ", ".join(t for t in self.tags[:3]).title() or "Inspiration image"
@@ -100,6 +105,8 @@ class StudioStyleProfile(BaseModel):
     analyzed_image_keys: list[str] = Field(default_factory=list)  # images the model actually saw
     skipped_image_keys: list[str] = Field(default_factory=list)
     board_signature: str = ""  # which selection this profile describes (idempotent finish)
+    confirmed: bool = False  # user approved this interpretation (gate for vendor execution)
+    corrections: list[str] = Field(default_factory=list)  # user refinements applied
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -110,6 +117,7 @@ class MoodBoard(BaseModel):
     current_round_no: int | None = None
     exploration_history: list[dict[str, Any]] = Field(default_factory=list)  # round summaries
     style_profile: StudioStyleProfile | None = None
+    execution: dict[str, Any] | None = None  # latest design-execution summary (vendors, estimate, inquiries)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

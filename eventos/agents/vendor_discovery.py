@@ -33,7 +33,8 @@ from eventos.models.vendor import (
 
 log = logging.getLogger("eventos.discovery")
 
-ALL_CATEGORIES = tuple(c.value for c in VendorCategory)
+# The core plan categories (budget lines, auto-selection). Design categories are discovered on demand.
+ALL_CATEGORIES = ("venue", "catering", "photography", "decor")
 
 
 @dataclass
@@ -141,7 +142,8 @@ class VendorDiscoveryAgent:
                 policies=policies,
                 tags=c.tags,
             )
-        est = estimate_price(c.category, guests, c.price_level)
+        core = c.category in ALL_CATEGORIES
+        est = estimate_price(c.category, guests, c.price_level) if core else None
         level = c.price_level.replace("PRICE_LEVEL_", "").lower() if c.price_level else "unknown"
         return Vendor(
             event_id=brief.event_id,
@@ -161,8 +163,10 @@ class VendorDiscoveryAgent:
             image_url=c.image_url,
             image_attribution=c.photo_attribution,
             price_estimate=est,
-            price_basis=PriceBasis.ESTIMATED,
-            price_note=f"EventOS estimate from category benchmark (Google price level: {level}); not a vendor price",
+            price_basis=PriceBasis.ESTIMATED if est is not None else PriceBasis.UNKNOWN,
+            price_note=(f"EventOS estimate from category benchmark (Google price level: {level}); not a vendor price"
+                        if est is not None else "Price unavailable from the listing"),
+            description=c.description,
             price_level=c.price_level,
             availability=Availability.UNVERIFIED,
             verification=Verification.LISTING_VERIFIED,

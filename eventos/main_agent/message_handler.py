@@ -39,6 +39,16 @@ STUDIO_REQUEST = re.compile(
     r"\b(decor|decoration|floral|flower|theme|styling|centerpiece|stage|mandap|table)\s+(ideas?|inspo|looks?)|"
     r"\b(show|see|find|browse|get)\b.*\b(pictures?|photos?|images?|pics)\b.*\b(of|for)\b")
 # ...except: a typed style description ("inspiration: ..."), the photo-link form, and sample mode.
+# "I have no idea what I want" -> a diverse first round instead of a search.
+NO_IDEA = re.compile(
+    r"(no idea|don'?t know|do not know|not sure|unsure|undecided|haven'?t decided|no clue|clueless|"
+    r"help me (figure|decide|choose|pick|find)|can'?t decide).{0,60}"
+    r"(theme|decor|style|look|aesthetic|inspiration|want|vibe|colou?rs?)|"
+    r"(theme|decor|style|look|aesthetic).{0,40}(no idea|don'?t know|not sure|undecided)")
+STYLE_CONFIRM = re.compile(
+    r"^\s*(looks? (good|great|right|perfect)|that'?s (right|it|correct|perfect)|yes[,!.]?( (please|that'?s right|"
+    r"find (the )?vendors))?|confirm( (the )?style)?|approve (the )?style|find vendors( for (this|it|my mood ?board))?|"
+    r"perfect|correct|go ahead)\s*[.!]?\s*$")
 STUDIO_EXCLUDE = re.compile(r"inspiration\s*:|add (an )?(inspiration )?(photo|picture|image)|"
                             r"upload (a )?(photo|picture|image)|sample inspiration|demo inspiration|https?://")
 MENTION = re.compile(r"^\s*@agent1[0-9a-z]{20,}\s*", re.I)
@@ -157,6 +167,10 @@ class MessageHandler:
         if re.search(r"\b(use|load) (the )?(sample|demo) event\b", low):
             return self._sample_event(sender)
 
+        if event_id and STYLE_CONFIRM.match(low):
+            board = self.core.repo.get_mood_board(event_id)
+            if board.style_profile and not board.style_profile.confirmed:
+                return await self._studio(sender, event_id, "confirm", text)
         studio = None if images else self._studio_command(low)  # attached photos take priority
         if studio is not None:
             return await self._studio(sender, event_id, studio[0], text, **studio[1])
@@ -329,6 +343,16 @@ class MessageHandler:
             return "finish", {}
         if re.search(r"\b(view|show|see|open|review)\b.*\bmood ?board\b|^mood ?board$", low):
             return "board", {}
+        if NO_IDEA.search(low):
+            return "explore", {}
+        if re.fullmatch(r"\s*(continue browsing|show me more|more photos|more images|next( batch| page)?|"
+                        r"keep browsing|more options)\s*[.!]?\s*", low):
+            return "continue", {}
+        if re.fullmatch(r"\s*undo\s*", low):
+            return "round", {"offset": -1}
+        if m := re.match(r"\s*refine\b\s*(?:(\w+)\s*)?:\s*(.+)", low):
+            field_name, value = m.group(1), m.group(2)
+            return "refine", {"changes": {field_name: value} if field_name else {"notes": value}}
         if STUDIO_REQUEST.search(low) and not STUDIO_EXCLUDE.search(low):
             return "search", {}
         if m := re.fullmatch(r"\s*(?:add|save|keep)\s+(?:image\s+)?#?(\d)\s*", low):
@@ -377,11 +401,26 @@ class MessageHandler:
                 if not kw["image"]:
                     raise UserInputError("Which image? Say e.g. `more like 2`, or tap Open on an image first.")
         if kind == "finish":
-            result, plan = await c.finish_mood_board(event_id)
+            result = await c.finish_mood_board(event_id)
             brief = c.repo.get_event(event_id)
-            cards = F.vendor_carousels(plan.discovery) if plan else [F.event_form_card(brief)]
-            return Reply(F.studio_finish_text(result, plan, brief), cards, event_id,
-                         suggestions=["compare catering quotes", "check compatibility", "view mood board"] if plan else [])
+            return Reply(F.studio_finish_text(result, brief), [F.style_confirm_card(result.profile)], event_id)
+        if kind == "refine":
+            result = await c.refine_style(event_id, kw.get("changes", {}))
+            brief = c.repo.get_event(event_id)
+            return Reply(F.studio_finish_text(result, brief), [F.style_confirm_card(result.profile)], event_id)
+        if kind == "confirm":
+            brief = c.repo.get_event(event_id)
+            if not brief.location:
+                await c.studio_action(event_id, "confirm")
+                return Reply("Great, style confirmed! Which city is the event in (and roughly how many guests and "
+                             "what budget)? Then I'll find vendors who can create this look.",
+                             [F.event_form_card(brief)], event_id)
+            plan = await c.confirm_style_and_execute(event_id)
+            return Reply(F.design_plan_text(plan, c.repo.get_event(event_id)), F.design_plan_cards(plan), event_id,
+                         suggestions=["view mood board", "budget", "status"])
+        if kind == "execute":
+            plan = await c.execute_design(event_id)
+            return Reply(F.design_plan_text(plan, c.repo.get_event(event_id)), F.design_plan_cards(plan), event_id)
         if kind == "search":
             result = await c.studio_action(event_id, "search", text=text)
         else:
@@ -459,6 +498,11 @@ class MessageHandler:
                              [F.studio_search_form()], event_id)
             if kind == "search":
                 return await self._studio(sender, event_id, "search", str(sel.get("query") or ""))
+            if kind == "refine":
+                return Reply("What should I change?", [F.style_refine_form()], event_id)
+            if kind == "refine_submit":
+                changes = {k: str(v) for k, v in sel.items() if k in ("theme", "colors", "flowers", "decor", "notes") and v}
+                return await self._studio(sender, event_id, "refine", "", changes=changes)
             kw = {}
             if sel.get("image"):
                 kw["image"] = str(sel["image"])

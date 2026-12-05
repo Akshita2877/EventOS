@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -260,7 +261,7 @@ async def test_finish_analyzes_collection_and_runs_plan(studio_core):
     r = await studio_core.studio_action(eid, "search", text="garden wedding")
     for img in r.round.results[:3]:
         await studio_core.studio_action(eid, "add", image=img.key)
-    result, plan = await studio_core.finish_mood_board(eid)
+    result = await studio_core.finish_mood_board(eid)
     sent, system = vision.calls[-1]
     assert len(sent) == 3 and "mood board" in system  # one call, whole collection
     p = result.profile
@@ -268,9 +269,9 @@ async def test_finish_analyzes_collection_and_runs_plan(studio_core):
     assert studio_core.repo.get_mood_board(eid).style_profile.theme == "Modern Garden Wedding"
     insp = studio_core.repo.latest_inspiration(eid)
     assert insp.colors[:2] == ["sage green", "ivory"] and insp.vendor_hints["decor"]
-    assert plan is not None and plan.budget.total_budget  # Core ran discovery, compatibility, budget, tasks
+    assert result.profile.confirmed is False  # vendors wait for the user's confirmation
     calls_before = len(vision.calls)
-    again, _ = await studio_core.finish_mood_board(eid)  # unchanged board: idempotent
+    again = await studio_core.finish_mood_board(eid)  # unchanged board: idempotent
     assert len(vision.calls) == calls_before and "reused" in again.notes[0]
 
 
@@ -279,9 +280,8 @@ async def test_finish_without_vision_is_labeled_metadata_only(db_url):
     eid = event(core, complete=False)
     r = await core.studio_action(eid, "search", text="garden wedding")
     await core.studio_action(eid, "add", image=r.round.results[0].key)
-    result, plan = await core.finish_mood_board(eid)
+    result = await core.finish_mood_board(eid)
     assert result.profile.analysis_mode == "metadata_only" and result.profile.analyzed_image_keys == []
-    assert plan is None  # brief incomplete: Core waits for event details
 
 
 async def test_finish_empty_board(studio_core):
@@ -307,8 +307,9 @@ async def test_text_commands_end_to_end(studio_core):
     r = await h.handle(SENDER, "back")
     assert "round 1" in r.text
     r = await h.handle(SENDER, "finish mood board")
-    assert "Your wedding aesthetic: Modern Garden Wedding" in r.text
-    assert "event details" in r.text  # draft event: asks for details before vendors
+    assert "aesthetic: Modern Garden Wedding" in r.text and "Does this capture your style?" in r.text
+    r = await h.handle(SENDER, "looks good")  # draft event without a city: asks for it before vendors
+    assert "Which city" in r.text
     assert len(studio_core.repo.get_mood_board(eid).selected_images) == 1
 
 
@@ -334,7 +335,10 @@ async def test_card_flow_end_to_end(studio_core):
     r = await h.handle(SENDER, "", selection=detail.ctas[1].selection)  # More like this
     assert "round 2" in r.text
     r = await h.handle(SENDER, "", selection={"action": "studio_finish"})
-    assert "Your wedding aesthetic" in r.text and "Vendor shortlist" in r.text  # coordinated plan
+    assert "Your wedding aesthetic" in r.text
+    review = next(c for c in r.cards if type(c).__name__ == "ReviewCardPayload")
+    r = await h.handle(SENDER, "", selection=review.approve_cta.selection)  # "Looks right - find vendors"
+    assert "From mood board to vendors" in r.text and "Decor budget estimate" in r.text
     kinds = {"CarouselCardPayload": "carousel", "CustomCardPayload": "custom", "DetailCardPayload": "detail",
              "FormCardPayload": "form", "ReviewCardPayload": "review"}
     for card in r.cards:
@@ -406,3 +410,162 @@ def test_llm_rewrite_must_keep_users_own_style():
     assert not keeps_user_words("indian garden wedding decoration blush pink", ["beach"])  # dropped "beach"
     assert keeps_user_words("marigold mandap wedding decoration", ["mandap", "marigolds"])  # plural ok
     assert keeps_user_words("blush pink gold indian garden wedding", [])  # generic request: anything goes
+
+
+
+# ------------------------------------------------------ discovery for "no idea" users
+async def test_no_idea_request_shows_diverse_aesthetics(studio_core):
+    h = MessageHandler(studio_core)
+    r = await h.handle(SENDER, "I'm planning a wedding, but I don't know what decor theme I want.")
+    assert "Let's explore some ideas together" in r.text
+    eid = r.event_id
+    rnd = studio_core.repo.list_rounds(eid)[-1]
+    assert rnd.mode.value == "explore" and len(rnd.results) == 5
+    assert [i.label for i in rnd.results] == ["Traditional Indian", "Modern minimalist", "Luxury floral", "Garden",
+                                              "Royal"]
+    assert studio_core.repo.get_event(eid).event_type.value == "wedding"  # event captured from the same message
+    r = await h.handle(SENDER, "continue browsing")  # next set of aesthetics
+    assert [i.label for i in studio_core.repo.list_rounds(eid)[-1].results][0] == "Rustic"
+    r = await h.handle(SENDER, "undo")
+    assert "round 1" in r.text
+
+
+async def test_continue_browsing_same_query_new_images(studio_core):
+    eid = event(studio_core)
+    r1 = await studio_core.studio_action(eid, "search", text="garden wedding")
+    r2 = await studio_core.studio_action(eid, "continue")
+    assert r2.round.mode.value == "continue" and r2.round.query == r1.round.query
+    assert not {i.key for i in r1.round.results} & {i.key for i in r2.round.results}
+
+
+async def test_refine_requires_reconfirmation(studio_core):
+    eid = event(studio_core)
+    r = await studio_core.studio_action(eid, "search", text="garden wedding")
+    await studio_core.studio_action(eid, "add", image=r.round.results[0].key)
+    await studio_core.finish_mood_board(eid)
+    await studio_core.studio_action(eid, "confirm")
+    out = await studio_core.refine_style(eid, {"colors": "emerald, gold", "notes": "more royal"})
+    p = out.profile
+    assert p.color_palette == ["emerald", "gold"] and p.confirmed is False
+    assert "note: more royal" in p.corrections
+    assert studio_core.repo.latest_inspiration(eid).colors[:2] == ["emerald", "gold"]  # shared with EventOS
+    with pytest.raises(UserInputError, match="confirm"):
+        await studio_core.execute_design(eid)
+
+
+# ------------------------------------------------------------ design execution
+class FakePlaces:
+    """Live-style vendors for every design category, each with a website."""
+
+    name = "google_places"
+
+    async def search(self, category, location, keywords, limit=6):
+        from eventos.integrations.places_provider import VendorCandidate
+
+        out = []
+        for n in range(3):
+            pid = f"{category}-{n}"
+            if category == "planner" and n == 0:
+                pid = "decorator-0"  # same business also listed as a planner
+            out.append(VendorCandidate(source="google_places", external_id=pid, name=f"{category.title()} Co {n}",
+                                       category=category, location=location, rating=4.5 - n * 0.2,
+                                       rating_count=50, website=f"https://{pid}.example", business_status="OPERATIONAL"))
+        return out
+
+
+@pytest.fixture
+def design_core(db_url, monkeypatch):
+    import eventos.agents.design_execution as de
+    import eventos.agents.inspiration_studio as st
+
+    monkeypatch.setattr(st, "load_image", lambda ref, key=None: "data:image/jpeg;base64,x")
+    sites = {"https://decorator-0.example": "Luxury wedding decor | floral mandap and stage design, garden weddings",
+             "https://decor-1.example": "San Jose florist | peonies, roses and garden wedding flowers",
+             "https://lighting-0.example": "Event lighting | uplighting and chandeliers"}
+    monkeypatch.setattr(de, "fetch_site_summary", lambda url, timeout_s=6.0: sites.get(url))
+    core = build_core(db_url, image_provider=FakeImages(), vision=FakeVision(), places=FakePlaces())
+    core.discovery.vendor_source = "google"
+    return core
+
+
+async def _confirmed_board(core, eid):
+    r = await core.studio_action(eid, "search", text="garden wedding")
+    for img in r.round.results[:2]:
+        await core.studio_action(eid, "add", image=img.key)
+    await core.finish_mood_board(eid)
+
+
+async def test_design_execution_end_to_end(design_core):
+    eid = event(design_core)
+    await design_core.discover_vendors(eid, source="demo")  # selects the demo venue (Rosewood)
+    await _confirmed_board(design_core, eid)
+    plan = await design_core.confirm_style_and_execute(eid)
+    # Shortlist per category, ranked by evidence; the planner duplicate is folded into the decorator.
+    assert set(plan.shortlist) == {"decorator", "decor", "planner", "lighting", "rentals"}
+    top_decorator = plan.shortlist["decorator"][0]
+    assert top_decorator.external_id == "decorator-0" and "Wedding planners" in top_decorator.also_offers
+    assert all(v.external_id != "decorator-0" for v in plan.shortlist["planner"])
+    assert "matches:" in top_decorator.style_evidence[0] and "floral" in top_decorator.style_evidence[0]
+    no_site = plan.shortlist["rentals"][0]
+    assert no_site.style_evidence == ["No style evidence found (listing only); ask for a portfolio."]
+    assert plan.shortlist["decor"][0].external_id == "decor-1"  # florist with matching evidence ranks first
+    # Design checks use the real venue policy: floral arch -> installations OK at Rosewood.
+    rules = {r.rule: r for r in plan.compatibility}
+    assert rules["venue_installations"].status.value == "COMPATIBLE"
+    assert rules["florist_decorator_scope"].status.value == "NEEDS_VERIFICATION"
+    assert rules["design_setup_time"].status.value == "COMPATIBLE"  # 6h access >= 5h standard estimate
+    # Deterministic estimate vs the decor allocation ($3,850 of $35,000)
+    est = plan.estimate
+    assert est.tier == "minimal" and est.allocation == Decimal("3850.00")
+    assert est.total == sum((line.amount for line in est.lines), Decimal("0"))
+    # Inquiries are drafts behind one approval; approving never claims delivery or invents replies.
+    assert len(plan.inquiries) == 5 and "Modern Garden Wedding".lower() in plan.inquiries[0].message.lower()
+    d = await design_core.decide(eid, plan.approval.approval_id, approve=True)
+    text = " ".join(d.messages)
+    assert "NOT sent" in text and "will not invent" in text
+    assert all(design_core.repo.get_negotiation(n.negotiation_id).simulated_reply is None for n in plan.inquiries)
+
+
+def test_design_rules_conflicts_from_venue_policy():
+    from eventos.agents.design_execution import evaluate_design
+    from eventos.models.event import EventBrief
+    from eventos.models.inspiration_studio import StudioStyleProfile
+    from eventos.models.vendor import DataSource, Vendor, VendorCategory, VendorPolicies
+
+    venue = Vendor(event_id="e", name="Hall", category=VendorCategory.VENUE, source=DataSource.DEMO,
+                   external_id="h", policies=VendorPolicies(allows_hanging_installations=False,
+                                                            allows_open_flame=False, setup_access_hours_before=3))
+    profile = StudioStyleProfile(theme="Royal Palace Wedding", decor_elements=["hanging floral installation", "candles"],
+                                 lighting="candlelight and chandeliers")
+    rules = {r.rule: r for r in evaluate_design(EventBrief(), profile, venue, {})}
+    assert rules["venue_installations"].status.value == "CONFLICT"
+    assert rules["open_flame"].status.value == "CONFLICT" and "LED" in rules["open_flame"].follow_up
+    assert rules["design_setup_time"].status.value == "CONFLICT"  # luxe needs ~8h, venue allows 3h
+    assert rules["lighting_needed"].status.value == "NEEDS_VERIFICATION"
+    unknown = {r.rule: r for r in evaluate_design(EventBrief(), profile, None, {})}
+    assert unknown["venue_installations"].status.value == "NEEDS_VERIFICATION"  # never assumed
+
+
+def test_design_estimate_arithmetic_and_alternatives():
+    from eventos.agents.design_execution import estimate_design
+    from eventos.models.event import EventBrief
+    from eventos.models.inspiration_studio import StudioStyleProfile
+
+    p = StudioStyleProfile(theme="Royal Wedding", decor_elements=["mandap"], lighting="string lights")
+    est = estimate_design(p, EventBrief(guest_count=220), Decimal("6600"))
+    assert est.tier == "luxe" and est.guests == 220 and not est.guests_assumed
+    items = {line.item.split(" (")[0]: line.amount for line in est.lines}
+    assert items["Table settings & centerpieces"] == Decimal("4598.00")  # 22 tables x $110 x 1.9
+    assert items["Installation & labor"] == (sum(v for k, v in items.items()
+                                                 if k not in ("Installation & labor", "Delivery & setup"))
+                                             * Decimal("0.15")).quantize(Decimal("0.01"))
+    assert est.over_by > 0 and est.alternatives[0][0].startswith("Keep luxe styling for the stage only")
+    no_budget = estimate_design(p, EventBrief(), None)
+    assert no_budget.guests_assumed and no_budget.alternatives == []
+
+
+def test_no_idea_phrases_route_to_explore():
+    for phrase in ["I'm planning a wedding, but I don't know what decor theme I want.",
+                   "I have no idea what style I want", "help me figure out my wedding theme",
+                   "not sure what decor to pick for my party"]:
+        assert MessageHandler._studio_command(phrase.lower())[0] == "explore", phrase

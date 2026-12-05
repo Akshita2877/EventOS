@@ -89,20 +89,23 @@ More detail: [docs/architecture.md](docs/architecture.md).
 | H. Coordination | `agents/coordination.py` | Wedding task graph with deadlines relative to the event date. Detects blocked, overdue, upcoming and scheduling-conflict tasks. Generation is idempotent. | No |
 | I. Contingency | `agents/contingency.py` | Cancellation, then requirements, shortlist (re-searches if fewer than 2 feasible options), capacity, dietary, availability, price, venue compatibility, re-costed budget, affected tasks, and finally a replacement proposal that waits for approval. | No |
 
-## Inspiration Studio
+## Inspiration Studio: from "no idea" to vendors
 
-Pinterest-style visual discovery inside ASI:One (`agents/inspiration_studio.py`, `integrations/image_search.py`).
+The full journey runs inside ASI:One: **discover inspiration, find your aesthetic, build a mood board, find matching vendors, turn it into a plan.**
 
-1. Ask in your own words ("Can you give me some inspiration for my wedding?", "show me mandap decor ideas", "help me build a mood board"). The ASI:One LLM turns the request into a short literal search query, keeping your own style words and using the event brief only for generic requests, with a rule-based fallback. Results tagged as event scenes are ranked above close-ups. You get 5 images in a carousel (from Pixabay, or Openverse when `PIXABAY_API_KEY` is unset; the source is always labeled).
-2. **Open** an image to get a detail card with **Add to mood board**, **More like this**, **Different direction** and **Back to results**.
-3. **More like this** downloads the image temporarily and has the ASI:One vision model describe its colors, flowers, decor, lighting, tables, venue and architecture. That description becomes the next query, and already-seen images are excluded. Repeat as often as you like.
-4. **Different direction** keeps the aesthetic but rotates one dimension per round: decor, venue, palette, then flowers.
-5. Studio buttons: **View mood board** (with **Remove**), **Previous round**, **New search**, **Finish mood board**.
-6. **Finish** sends all saved images (up to 8) to the vision model in **one** request, producing a collection-level style profile with theme, palette, flowers, decor, lighting, tables, stage, architecture, venue, common patterns, conflicts, recommendations, uncertainties and confidence. The profile is stored, fills the brief's colors and theme if empty, and, when the brief is complete, runs EventOS Core (vendors, compatibility, budget, tasks) for one combined answer.
+| Stage | What happens | Code |
+|---|---|---|
+| Start | "I'm planning a wedding but I don't know what decor theme I want" captures any event details in the message and shows a **diverse first round**: one real photo each of Traditional Indian, Modern minimalist, Luxury floral, Garden and Royal. Specific requests ("show me mandap decor ideas") search directly; the ASI:One LLM writes a short literal query, guarded so your own style words are kept. | `agents/inspiration_studio.py` |
+| Discover | **Open** an image to get **Add to mood board**, **More like this**, **Different direction** and **Back**. Studio buttons: **Continue browsing**, **Undo**, **View mood board**, **New search**, **Finish**. More like this downloads the image temporarily and the vision model extracts palette, flowers, decor, lighting, tables, venue and architecture to build the next query. Results tagged as event scenes are ranked first. | same |
+| Mood board | Explicit saves only, no duplicates, remove, rounds kept for Undo. Stored in `mood_boards` / `discovery_rounds`, so it survives restarts. | `database/` |
+| Analyze | **Finish** sends up to 8 saved images to the vision model in one request and returns a collection profile (theme, palette, flowers, decor, stage, tables, lighting, venue, architecture, patterns, conflicts, suggestions, uncertainties, confidence) plus a one-sentence summary. If vision fails, the profile is clearly labeled "tags only". | same |
+| Confirm | You confirm (**Looks right**) or correct it (`refine colors: emerald, gold`, `refine: more pastel, add peonies`, or the Refine form). Free-text corrections are applied to the profile by the LLM. Nothing happens to vendors until you confirm. | same |
+| Vendors | Live Google Places search for **decorators, florists, planners, lighting, rentals**, de-duplicated across categories and ranked by **evidence**: words matching your style found in the vendor's own Google summary or website title and description, quoted with the source. No evidence means "No style evidence (listing only)". Prices are marked unavailable rather than invented. | `agents/design_execution.py` |
+| Checks | Venue rules for hanging installations and open flame (LED fallback), florist/decorator scope overlap, lighting and rentals needs, setup time against venue access (EventOS estimate by style tier), teardown. Each returns COMPATIBLE / CONFLICT / NEEDS_VERIFICATION with evidence; unknown means verify, never assumed. | same |
+| Budget | Rule-based decor estimate by style tier (minimal / standard / luxe): flowers, mandap or stage, table settings, lighting, entrance, rentals, labor and delivery, with a ±25% range. Compared with the decor allocation, with savings that keep the look. Labeled as benchmarks, not quotes. | same |
+| Inquiries | One draft per top vendor carrying the style description and event details, behind one approval. Without an email provider, approval marks them "NOT sent" and lists contact details. No vendor replies are ever simulated. | `agents/negotiation.py` |
 
-Rules: browsing never auto-saves; saving never changes the reference image; duplicates are ignored; every round is stored (`discovery_rounds`), and the board (`mood_boards`) survives agent restarts. If vision is unavailable, queries and profiles fall back to image tags and are labeled "tags only / not visually analyzed". Provider failures never touch saved images.
-
-Pixabay terms: responses are cached for 24h, result URLs are used only for temporary display (the board stores ids and refreshes URLs through the API), every result shows its source and contributor, and the API key never leaves the request. Text commands work without cards: `add 2`, `more like 3`, `different 2`, `open 1`, `remove 1`, `back`, `round 2`, `view mood board`, `finish mood board`.
+Pixabay terms: 24h caching, temporary display URLs (the board stores IDs and refreshes URLs), source and contributor shown, and the key is never exposed. Without `PIXABAY_API_KEY` the Studio uses Openverse and labels it.
 
 ## Shared event memory
 
@@ -141,7 +144,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 107 tests, offline
+pytest -q                                   # 114 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -247,7 +250,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          107 tests
+tests/          114 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```

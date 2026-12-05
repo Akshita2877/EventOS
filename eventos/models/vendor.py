@@ -14,7 +14,12 @@ class VendorCategory(str, Enum):
     VENUE = "venue"
     CATERING = "catering"
     PHOTOGRAPHY = "photography"
-    DECOR = "decor"
+    DECOR = "decor"  # florists & floral decor
+    # Design-execution categories (Inspiration Studio vendor hand-off)
+    DECORATOR = "decorator"  # wedding decorators / event design companies
+    PLANNER = "planner"
+    LIGHTING = "lighting"
+    RENTALS = "rentals"
 
 
 class DataSource(str, Enum):
@@ -59,6 +64,8 @@ class VendorPolicies(BaseModel):
     requires_vendor_insurance: bool | None = None
     outdoor_space: bool | None = None
     wheelchair_accessible: bool | None = None
+    allows_hanging_installations: bool | None = None
+    allows_open_flame: bool | None = None
     # Vendor-side
     max_guests: int | None = None
     requires_kitchen: bool | None = None
@@ -98,6 +105,10 @@ class Vendor(BaseModel):
     tags: list[str] = Field(default_factory=list)
     relevance_score: float = 0.0
     ranking_reasons: list[str] = Field(default_factory=list)
+    description: str | None = None  # provider description (e.g. Google editorial summary)
+    style_score: float = 0.0  # mood-board match from evidence (0 when no evidence)
+    style_evidence: list[str] = Field(default_factory=list)  # where each style claim comes from
+    also_offers: list[str] = Field(default_factory=list)  # other design categories it appeared in
     image_url: str | None = None  # Google Places photo (live vendors only; never for demo data)
     image_attribution: str | None = None
     shortlisted: bool = True

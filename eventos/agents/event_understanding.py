@@ -207,7 +207,9 @@ def parse_event_type(text: str) -> EventType | None:
 
 
 THEME_STOP = {"plan", "planning", "want", "big", "small", "nice", "new", "great", "the", "my",
-              "our", "to", "for", "help", "organize", "have", "host", "simple", "perfect"}
+              "our", "to", "for", "help", "organize", "have", "host", "simple", "perfect",
+              # question / negation words ("I don't know what decor theme I want")
+              "what", "which", "any", "no", "some", "a", "decor", "know", "sure", "idea", "kind", "type", "theme", "themed"}
 
 
 def parse_theme(text: str) -> str | None:
@@ -225,7 +227,7 @@ def parse_theme(text: str) -> str | None:
         if words:
             return " ".join(words)
     m = re.search(r"\b([a-zA-Z-]+(?:\s+[a-zA-Z-]+)?)\s+theme\b", text, re.I)
-    if m and m.group(1).lower() not in THEME_STOP:
+    if m and not set(m.group(1).lower().split()) & THEME_STOP:
         return m.group(1).lower()
     return None
 

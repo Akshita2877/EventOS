@@ -12,7 +12,14 @@
       "email": "events@rosewood-demo.invalid",
       "price_estimate": 12500,
       "available": true,
-      "tags": ["garden", "romantic", "outdoor", "lawn", "terrace", "estate"],
+      "tags": [
+        "garden",
+        "romantic",
+        "outdoor",
+        "lawn",
+        "terrace",
+        "estate"
+      ],
       "policies": {
         "max_capacity": 200,
         "allows_external_catering": true,
@@ -23,7 +30,9 @@
         "external_vendor_fee": 750,
         "requires_vendor_insurance": true,
         "outdoor_space": true,
-        "wheelchair_accessible": true
+        "wheelchair_accessible": true,
+        "allows_hanging_installations": true,
+        "allows_open_flame": false
       }
     },
     {
@@ -37,7 +46,13 @@
       "email": "hello@willowcreek-demo.invalid",
       "price_estimate": 9800,
       "available": true,
-      "tags": ["garden", "greenhouse", "conservatory", "romantic", "indoor"],
+      "tags": [
+        "garden",
+        "greenhouse",
+        "conservatory",
+        "romantic",
+        "indoor"
+      ],
       "policies": {
         "max_capacity": 160,
         "allows_external_catering": false,
@@ -48,7 +63,9 @@
         "curfew": "22:00",
         "requires_vendor_insurance": true,
         "outdoor_space": false,
-        "wheelchair_accessible": true
+        "wheelchair_accessible": true,
+        "allows_hanging_installations": false,
+        "allows_open_flame": true
       }
     },
     {
@@ -62,7 +79,11 @@
       "email": "booking@almaden-demo.invalid",
       "price_estimate": 8500,
       "available": true,
-      "tags": ["ballroom", "indoor", "classic"],
+      "tags": [
+        "ballroom",
+        "indoor",
+        "classic"
+      ],
       "policies": {
         "max_capacity": 300
       }
@@ -78,14 +99,23 @@
       "email": "quotes@saffronsage-demo.invalid",
       "price_per_guest": 72,
       "available": true,
-      "tags": ["farm-to-table", "garden party", "plated dinner"],
+      "tags": [
+        "farm-to-table",
+        "garden party",
+        "plated dinner"
+      ],
       "policies": {
         "max_guests": 250,
         "requires_kitchen": true,
         "setup_hours_needed": 3,
         "vendor_delivery_window": "09:00-12:00",
         "has_insurance": true,
-        "dietary_options": ["vegetarian", "vegan", "gluten-free", "halal"]
+        "dietary_options": [
+          "vegetarian",
+          "vegan",
+          "gluten-free",
+          "halal"
+        ]
       }
     },
     {
@@ -99,14 +129,23 @@
       "email": "events@orchardtable-demo.invalid",
       "price_per_guest": 78,
       "available": true,
-      "tags": ["buffet", "mobile kitchen", "seasonal", "garden"],
+      "tags": [
+        "buffet",
+        "mobile kitchen",
+        "seasonal",
+        "garden"
+      ],
       "policies": {
         "max_guests": 180,
         "requires_kitchen": false,
         "setup_hours_needed": 2,
         "vendor_delivery_window": "10:00-14:00",
         "has_insurance": true,
-        "dietary_options": ["vegetarian", "vegan", "gluten-free"]
+        "dietary_options": [
+          "vegetarian",
+          "vegan",
+          "gluten-free"
+        ]
       }
     },
     {
@@ -120,14 +159,20 @@
       "email": "kitchen@willowcreek-demo.invalid",
       "price_per_guest": 85,
       "available": true,
-      "tags": ["in-house", "plated dinner"],
+      "tags": [
+        "in-house",
+        "plated dinner"
+      ],
       "policies": {
         "max_guests": 160,
         "requires_kitchen": true,
         "setup_hours_needed": 2,
         "vendor_delivery_window": "10:00-13:00",
         "has_insurance": true,
-        "dietary_options": ["vegetarian", "gluten-free"]
+        "dietary_options": [
+          "vegetarian",
+          "gluten-free"
+        ]
       }
     },
     {
@@ -141,12 +186,17 @@
       "email": "info@valleyfeast-demo.invalid",
       "price_per_guest": 55,
       "available": true,
-      "tags": ["family style", "budget"],
+      "tags": [
+        "family style",
+        "budget"
+      ],
       "policies": {
         "max_guests": 120,
         "requires_kitchen": false,
         "has_insurance": true,
-        "dietary_options": ["vegetarian"]
+        "dietary_options": [
+          "vegetarian"
+        ]
       }
     },
     {
@@ -160,13 +210,20 @@
       "email": "orders@blossombites-demo.invalid",
       "price_per_guest": 68,
       "available": true,
-      "tags": ["garden", "small bites", "romantic"],
+      "tags": [
+        "garden",
+        "small bites",
+        "romantic"
+      ],
       "policies": {
         "max_guests": 200,
         "requires_kitchen": true,
         "setup_hours_needed": 2,
         "vendor_delivery_window": "06:00-07:30",
-        "dietary_options": ["vegetarian", "vegan"]
+        "dietary_options": [
+          "vegetarian",
+          "vegan"
+        ]
       }
     },
     {
@@ -180,7 +237,12 @@
       "email": "book@lumenlace-demo.invalid",
       "price_estimate": 4200,
       "available": true,
-      "tags": ["romantic", "fine art", "garden", "natural light"],
+      "tags": [
+        "romantic",
+        "fine art",
+        "garden",
+        "natural light"
+      ],
       "policies": {
         "coverage_hours": 8,
         "overtime_rate_per_hour": 350,
@@ -199,7 +261,10 @@
       "email": "hi@goldenhour-demo.invalid",
       "price_estimate": 3200,
       "available": true,
-      "tags": ["candid", "documentary"],
+      "tags": [
+        "candid",
+        "documentary"
+      ],
       "policies": {
         "coverage_hours": 6,
         "overtime_rate_per_hour": 300
@@ -216,7 +281,10 @@
       "email": "studio@candidbay-demo.invalid",
       "price_estimate": 5600,
       "available": true,
-      "tags": ["editorial", "film"],
+      "tags": [
+        "editorial",
+        "film"
+      ],
       "policies": {
         "coverage_hours": 10,
         "overtime_rate_per_hour": 400,
@@ -234,7 +302,14 @@
       "email": "studio@petalvine-demo.invalid",
       "price_estimate": 3800,
       "available": true,
-      "tags": ["garden", "romantic", "peonies", "roses", "pastel", "florist"],
+      "tags": [
+        "garden",
+        "romantic",
+        "peonies",
+        "roses",
+        "pastel",
+        "florist"
+      ],
       "policies": {
         "setup_hours_needed": 5,
         "vendor_delivery_window": "08:00-11:00",
@@ -252,7 +327,12 @@
       "email": "design@gildedarch-demo.invalid",
       "price_estimate": 5200,
       "available": true,
-      "tags": ["glam", "gold", "draping", "lighting"],
+      "tags": [
+        "glam",
+        "gold",
+        "draping",
+        "lighting"
+      ],
       "policies": {
         "setup_hours_needed": 8,
         "vendor_delivery_window": "07:00-12:00",
@@ -270,7 +350,11 @@
       "email": "hello@meadowmuse-demo.invalid",
       "price_estimate": 2900,
       "available": true,
-      "tags": ["rustic", "wildflower", "garden"],
+      "tags": [
+        "rustic",
+        "wildflower",
+        "garden"
+      ],
       "policies": {
         "setup_hours_needed": 4,
         "vendor_delivery_window": "09:00-12:00"

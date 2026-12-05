@@ -15,6 +15,7 @@ class ApprovalAction(str, Enum):
     BOOK_VENDOR = "book_vendor"
     SEND_NEGOTIATION = "send_negotiation"
     APPLY_REPLACEMENT = "apply_replacement"
+    SEND_INQUIRIES = "send_inquiries"  # design-vendor inquiry drafts from the mood board
 
 
 class ApprovalStatus(str, Enum):

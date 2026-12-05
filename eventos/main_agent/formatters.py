@@ -30,6 +30,11 @@ from eventos.agents.budget import BudgetReport
 from eventos.agents.compatibility import rule_base, rule_priority
 from eventos.agents.contingency import ReplacementPlan
 from eventos.agents.coordination import CoordinationReport
+from eventos.agents.design_execution import (
+    DESIGN_CATEGORIES,
+    DESIGN_LABELS,
+    style_summary,
+)
 from eventos.agents.event_understanding import UnderstandingResult
 from eventos.agents.inspiration import InspirationResult
 from eventos.agents.quotation import QuoteComparison
@@ -706,6 +711,10 @@ def _studio_image_line(i: int, img, saved: bool) -> str:
 def studio_round_text(r, compact: bool) -> str:
     rnd, board = r.round, r.board
     head = {"search": f"Results for **{rnd.query}**",
+            "explore": ("Let's explore some ideas together! Here are five different looks. Open the ones that "
+                        "catch your eye; we'll build your inspiration board from there."
+                        if rnd.round_no == 1 else "Here are five more looks to compare."),
+            "continue": f"More results for **{rnd.query}**",
             "more_like_this": f"More like **{rnd.reference_image.title() if rnd.reference_image else 'your pick'}**",
             "different_direction": "A different direction"}[rnd.mode.value]
     out = [f"## Inspiration Studio · round {rnd.round_no}", head]
@@ -721,7 +730,8 @@ def studio_round_text(r, compact: bool) -> str:
     if not compact:
         out.append("")
         out += [_studio_image_line(i, img, board.has(img.key)) for i, img in enumerate(rnd.results, 1)]
-        out.append("\nSay `add 2`, `more like 2`, `different 2`, `view mood board` or `finish mood board`.")
+        out.append("\nSay `add 2`, `more like 2`, `different 2`, `continue browsing`, `undo`, `view mood board` "
+                   "or `finish mood board`.")
     else:
         out.append("Tap **Open** on an image to save it or explore more like it.")
     out.append(f"Mood board: {len(board.selected_images)} saved")
@@ -758,8 +768,11 @@ def studio_controls_card(board, round_no: int | None) -> CustomCardPayload:
     if n:
         buttons.append(ButtonNode(type="button", label="Finish mood board", primary=True,
                                   action=ButtonAction(selection={"action": "studio_finish"})))
+    if round_no:
+        buttons.append(ButtonNode(type="button", label="Continue browsing", action=ButtonAction(
+            selection={"action": "studio_continue"})))
     if round_no and round_no > 1:
-        buttons.append(ButtonNode(type="button", label="Previous round", action=ButtonAction(
+        buttons.append(ButtonNode(type="button", label="Undo", action=ButtonAction(
             selection={"action": "studio_round", "round_no": round_no - 1})))
     buttons.append(ButtonNode(type="button", label="New search", action=ButtonAction(
         selection={"action": "studio_new"})))
@@ -831,17 +844,24 @@ def studio_board_cards(r) -> list:
                           primary_cta=CtaAction(label="Remove", selection={"action": "studio_remove", "image": img.key}))
              for img in board.selected_images]
     return [CarouselCardPayload(title="Mood board", subtitle=f"{len(items)} saved", items=items),
-            studio_controls_card(board, board.current_round_no)]
+            CustomCardPayload(root=SectionNode(type="section", title="Your mood board", children=[GroupNode(
+                type="group", direction="row", gap=8, children=[
+                    ButtonNode(type="button", label="Continue exploring",
+                               action=ButtonAction(selection={"action": "studio_round"})),
+                    ButtonNode(type="button", label="Finish mood board", primary=True,
+                               action=ButtonAction(selection={"action": "studio_finish"}))])]))]
 
 
-def studio_finish_text(r, plan, brief) -> str:
+def studio_finish_text(r, brief) -> str:
     p = r.profile
     n = len(p.analyzed_image_keys)
     mode = (f"Analyzed {n} image{'s' * (n != 1)} together with the ASI:One vision model"
             if p.analysis_mode == "vision" else "**Built from image tags only - the images were not visually analyzed**")
-    out = [f"# Your wedding aesthetic: {p.theme or 'Mood board analysis'}", f"_{mode}._"]
+    event_word = brief.event_type.value if brief.event_type else "event"
+    out = [f"# Your {event_word} aesthetic: {p.theme or 'Mood board analysis'}", f"_{mode}._",
+           style_summary(p, event_word)]
     if p.overall_aesthetic:
-        out.append(p.overall_aesthetic)
+        out.append(f"_{p.overall_aesthetic}_")
     rows = [("Colors", p.color_palette), ("Flowers", p.flowers), ("Decor", p.decor_elements),
             ("Venue", p.venue_preferences), ("Tables", p.table_settings), ("Stage & entrance", p.stage_and_entrance),
             ("Architecture", p.architecture), ("Common threads", p.common_patterns)]
@@ -849,27 +869,120 @@ def studio_finish_text(r, plan, brief) -> str:
     if p.lighting:
         out.append(f"- **Lighting:** {p.lighting}")
     if p.recommendations:
-        out.append("\n### Decor & floral suggestions\n" + "\n".join(f"- {x}" for x in p.recommendations))
+        out.append("\n### Design suggestions\n" + "\n".join(f"- {x}" for x in p.recommendations))
     if p.conflicts:
         out.append("### Mixed signals\n" + "\n".join(f"- {x}" for x in p.conflicts))
     if p.uncertainties:
         out.append("_Not clear from the images: " + "; ".join(p.uncertainties) + "_")
-    if p.confidence is not None:
-        out.append(f"_Confidence: {p.confidence:.0%}_")
+    if p.corrections:
+        out.append("_Your corrections: " + "; ".join(p.corrections) + "_")
     for note in r.notes:
         out.append(f"_Note: {note}_")
-    out.append(f"\nMood board: {len(r.board.selected_images)} images. The style profile is saved and now guides vendor ranking.")
-    if plan is None:
-        missing = brief.missing_fields()
-        out.append("\n### Next: event details\nTo match vendors and a budget to this look I still need: "
-                   + ", ".join(m.replace("_", " ") for m in missing) + ".")
-        return "\n".join(out)
-    out.append("\n---\n" + discovery_text(plan.discovery, compact=True))
-    out.append("\n---\n" + budget_text(plan.budget))
-    issues = [x for x in plan.compatibility.results if x.status != CompatibilityStatus.COMPATIBLE]
-    out.append("\n---\n## Compatibility\n" + (
-        f"{len(issues)} item(s) need attention. Say `check compatibility` for details." if issues
-        else "All selected vendors work together."))
-    out.append("\n---\n" + tasks_summary(plan.tasks))
-    out.append("\nNothing has been booked or sent. Next: `compare catering quotes`, `negotiate decor`, or `book venue`.")
+    if r.message:
+        out.append(f"**{r.message}**")
+    out.append("\n### Does this capture your style?\nSay `looks good` to find vendors who can create it, or correct me, "
+               "e.g. `refine colors: emerald, gold` or `refine: more royal, less rustic`.")
     return "\n".join(out)
+
+
+def style_confirm_card(p) -> ReviewCardPayload:
+    rows = [ReviewSummaryRow(label="Theme", value=p.theme or "-")]
+    if p.color_palette:
+        rows.append(ReviewSummaryRow(label="Colors", value=", ".join(p.color_palette[:4])))
+    if p.flowers:
+        rows.append(ReviewSummaryRow(label="Flowers", value=", ".join(p.flowers[:3])))
+    if p.decor_elements:
+        rows.append(ReviewSummaryRow(label="Decor", value=", ".join(p.decor_elements[:3])))
+    return ReviewCardPayload(title="Is this your style?", summary_rows=rows,
+                             approve_cta=CtaAction(label="Looks right - find vendors",
+                                                   selection={"action": "studio_confirm"}, primary=True),
+                             reject_cta=CtaAction(label="Refine", selection={"action": "studio_refine"}))
+
+
+def style_refine_form() -> FormCardPayload:
+    return FormCardPayload(title="Refine your style", fields=[
+        FormField(name="theme", kind="text", label="Theme", placeholder="royal garden"),
+        FormField(name="colors", kind="text", label="Colors", placeholder="emerald, gold, ivory"),
+        FormField(name="flowers", kind="text", label="Flowers", placeholder="marigolds, roses"),
+        FormField(name="decor", kind="text", label="Decor elements", placeholder="floral mandap, candles"),
+        FormField(name="notes", kind="text", label="Anything else?", placeholder="more royal, less rustic"),
+    ], submit_cta=CtaAction(label="Update style", selection={"action": "studio_refine_submit"}, primary=True))
+
+
+def design_plan_text(plan, brief) -> str:
+    est = plan.estimate
+    out = ["# From mood board to vendors", plan.style_summary]
+    sources = set(plan.sources.values())
+    out.append("_Vendors: LIVE Google Places results; style matches are based only on each vendor's own listing "
+               "and website text._" if "google_places" in sources else "_Vendors: DEMO data (fictional)._")
+    out.append("\n## Shortlist")
+    for cat in DESIGN_CATEGORIES:
+        vs = plan.shortlist.get(cat) or []
+        if not vs:
+            out.append(f"- **{DESIGN_LABELS[cat]}:** none found")
+            continue
+        top = vs[0]
+        bits = [f"**{top.name}**"]
+        if top.rating is not None:
+            bits.append(f"{top.rating}★ ({top.rating_count or 0})")
+        if top.website:
+            bits.append(f"[website]({top.website})")
+        others = ", ".join(v.name for v in vs[1:])
+        out.append(f"- **{DESIGN_LABELS[cat]}:** " + " · ".join(bits) + (f" (also: {others})" if others else ""))
+        out.append(f"    Style evidence: {top.style_evidence[0][:180]}")
+        if top.also_offers:
+            out.append(f"    Also appears under: {', '.join(top.also_offers)}")
+    issues = sorted([r for r in plan.compatibility if r.status != CompatibilityStatus.COMPATIBLE],
+                    key=lambda r: r.status != CompatibilityStatus.CONFLICT)
+    ok = [r for r in plan.compatibility if r.status == CompatibilityStatus.COMPATIBLE]
+    out.append(f"\n## Design checks: {sum(r.status == CompatibilityStatus.CONFLICT for r in issues)} conflicts · "
+               f"{sum(r.status == CompatibilityStatus.NEEDS_VERIFICATION for r in issues)} to verify · {len(ok)} clear")
+    for i, r in enumerate(issues, 1):
+        tag = "Fix" if r.status == CompatibilityStatus.CONFLICT else "Verify"
+        out.append(f"{i}. **{tag}: {r.rule.replace('_', ' ')}**: {r.explanation}"
+                   + (f" → {r.follow_up}" if r.follow_up else ""))
+    out.append(f"\n## Decor budget estimate ({est.tier} styling, {est.guests} guests"
+               f"{', assumed - tell me your guest count' if est.guests_assumed else ''})")
+    out.append("| Item | Estimate |\n|---|---|")
+    out += [f"| {line.item} | {usd(line.amount)} |" for line in est.lines]
+    out.append(f"| **Total** | **{usd(est.total)}** (range {usd(est.low)}-{usd(est.high)}) |")
+    out.append("_EventOS planning benchmarks, not vendor prices. Real quotes will replace these._")
+    if est.allocation is None:
+        out.append("What's your total budget? I'll check whether this design fits.")
+    elif est.over_by and est.over_by > 0:
+        out.append(f"**Over the decor allocation ({usd(est.allocation)}) by {usd(est.over_by)}.** Ways to keep the look:")
+        running = est.total
+        for text, saving in est.alternatives:
+            running -= saving
+            out.append(f"- {text}: saves ~{usd(saving)} (→ {usd(running)})")
+    else:
+        out.append(f"Within the decor allocation of {usd(est.allocation)}.")
+    for note in plan.notes:
+        out.append(f"_Note: {note}_")
+    if plan.inquiries:
+        out.append(f"\n## Vendor inquiries: {len(plan.inquiries)} drafts (not sent)")
+        first = plan.inquiries[0]
+        out.append(f"Example to {first.vendor_name}:\n```\n{first.message}\n```")
+    if plan.approval:
+        out.append(approval_text(plan.approval))
+    return "\n".join(out)
+
+
+def design_plan_cards(plan) -> list:
+    cards = []
+    for cat in DESIGN_CATEGORIES:
+        vs = plan.shortlist.get(cat) or []
+        if not vs:
+            continue
+        items = [CarouselItem(
+            id=v.vendor_id, image=v.image_url, title=v.name,
+            subtitle=(f"{v.rating}★ ({v.rating_count or 0})" if v.rating is not None else "No rating"),
+            badges=[CarouselBadge(label="LIVE" if v.source.value == "google_places" else "DEMO",
+                                  variant="info" if v.source.value == "google_places" else "warning")],
+            secondary_text=v.style_evidence[0][:110] if v.style_evidence else None,
+            primary_cta=CtaAction(label="Select", selection={"action": "select", "vendor_id": v.vendor_id}))
+            for v in vs]
+        cards.append(CarouselCardPayload(title=DESIGN_LABELS[cat], subtitle=f"{len(items)} matches", items=items))
+    if plan.approval:
+        cards.append(approval_card(plan.approval))
+    return cards

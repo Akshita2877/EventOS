@@ -105,3 +105,22 @@ class NegotiationAgent:
         reply = (f"[SIMULATED REPLY from {neg.vendor_name}] We can offer a ${concession:,.2f} discount, "
                  f"bringing the total to ${new_total:,.2f}. Other terms unchanged.")
         return counter, reply
+
+
+def draft_design_inquiry(brief: EventBrief, vendor: Vendor, style: str, details: list[str]) -> Negotiation:
+    """Inquiry to a design vendor carrying the mood-board style. A draft until the user approves."""
+    contact = vendor.email or vendor.website or vendor.phone or "contact details unavailable"
+    msg = (
+        f"Subject: Design inquiry - {brief.event_type.value if brief.event_type else 'event'} on {brief.date or 'date TBC'}\n\n"
+        f"Hello {vendor.name},\n\n"
+        f"We are planning {_event_line(brief)}. Our mood board points to this look: {style}\n"
+        + "".join(f"- {d}\n" for d in details) +
+        "\nCould you tell us:\n"
+        "1. Whether you can create this design (examples of similar past work would help)\n"
+        f"2. Your availability on {brief.date or 'our date'}\n"
+        "3. An itemized quote with what is included\n"
+        "4. Setup and teardown time, and delivery requirements\n\n"
+        "This is an inquiry only, not a booking commitment.\n\nThank you!"
+    )
+    return Negotiation(event_id=brief.event_id, vendor_id=vendor.vendor_id, vendor_name=vendor.name,
+                       kind="design_inquiry", message=msg, delivery_note=f"Contact: {contact}")

@@ -173,10 +173,12 @@ class ASI1VisionProvider(VisionProvider):
     def ask_json(self, images: list[str], system: str, instruction: str) -> dict[str, Any]:
         try:
             try:
-                return parse_json_object(self._ask(images, instruction, system, max_tokens=1200))
+                return parse_json_object(self._ask(images, instruction, system, max_tokens=3000))
             except LLMError:
+                # Usually prose or a reply cut off at the token limit: ask again, shorter and JSON-only.
                 return parse_json_object(self._ask(
-                    images, instruction + "\nReturn ONLY the JSON object, nothing else.", system, max_tokens=1200))
+                    images, instruction + "\nReturn ONLY the JSON object, nothing else. Keep every list to at most "
+                    "4 short items and every sentence under 20 words.", system, max_tokens=3000))
         except (LLMError, VisionError) as exc:
             raise VisionError(str(exc)) from exc
         except Exception as exc:
