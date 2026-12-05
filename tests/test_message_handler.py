@@ -7,6 +7,7 @@ from uagents_core.contrib.protocols.chat import (
     MetadataContent,
     Resource,
     ResourceContent,
+    StartSessionContent,
     TextContent,
 )
 from uagents_core.contrib.protocols.chat.cards import create_card_response_content
@@ -89,8 +90,9 @@ def test_parse_incoming_text_card_and_image():
         create_card_response_content(selection={"action": "approve", "approval_id": "AB12"}),
         ResourceContent(resource_id=uuid4(), resource=Resource(uri="https://x/y.jpg", metadata={"mime_type": "image/jpeg"})),
     ])
-    text, sel, images = parse_incoming(msg)
-    assert text == "hello" and sel == {"action": "approve", "approval_id": "AB12"} and images == ["https://x/y.jpg"]
+    text, sel, images, started = parse_incoming(msg)
+    assert text == "hello" and sel == {"action": "approve", "approval_id": "AB12"}
+    assert [i.uri for i in images] == ["https://x/y.jpg"] and not started
 
 
 def test_build_reply_shape():
@@ -152,7 +154,7 @@ async def test_cards_disabled_sends_none(core):
 
 def test_card_click_sent_as_json_text():
     msg = ChatMessage(content=[TextContent(type="text", text='{"action": "say", "text": "budget"}')])
-    text, sel, _ = parse_incoming(msg)
+    text, sel, _, _ = parse_incoming(msg)
     assert text == "" and sel == {"action": "say", "text": "budget"}
 
 
@@ -177,3 +179,116 @@ async def test_vendor_carousels_select_and_compact_text(core):
     r = await h.handle(SENDER, "plan everything")
     assert "Say `show tasks` for the list." in r.text
     assert len(r.text.splitlines()) < 60
+
+
+# ------------------------------------------------------------------ inspiration images
+class FakeVision:
+    name = "fake"
+    available = True
+
+    def __init__(self, fail_on: set[str] | None = None):
+        self.seen: list[str] = []
+        self.fail_on = fail_on or set()
+
+    def analyze_image(self, image):
+        from eventos.integrations.vision_provider import VisionError
+
+        self.seen.append(image)
+        if image in self.fail_on:
+            raise VisionError("unreadable")
+        return {"style_keywords": ["romantic", "garden"], "colors": ["blush pink", "sage green"],
+                "flowers": ["peonies"], "decor_elements": ["floral arch"], "venue_aesthetic": ["outdoor garden"],
+                "mood": "soft and dreamy"}
+
+
+async def test_photos_in_first_message_start_a_draft_event(db_url):
+    from uagents_core.contrib.protocols.chat.cards import FormCardPayload
+
+    from eventos.integrations.vision_provider import ImageRef
+
+    from .conftest import build_core
+
+    vision = FakeVision()
+    core = build_core(db_url, vision=vision)
+    h = MessageHandler(core, enable_cards=True)
+    r = await h.handle(SENDER, "", images=[ImageRef("data:image/png;base64,AAA"), ImageRef("data:image/png;base64,BBB")])
+    assert "Started a new event from your inspiration photos" in r.text and "peonies" in r.text
+    assert len(vision.seen) == 2
+    brief = core.repo.get_event(r.event_id)
+    assert brief.color_palette == ["blush pink", "sage green"] and brief.theme == "romantic garden"
+    assert "Added to your event brief" in r.text and "Now tell me about the event" in r.text
+    form = next(c for c in r.cards if isinstance(c, FormCardPayload))
+    assert {f.name for f in form.fields} == {"event_type", "location", "date", "guests", "budget"}
+    # Event details afterwards complete the same event; the inspiration stays attached.
+    r2 = await h.handle(SENDER, "a wedding in San Jose on 2027-06-12 for 150 guests with a budget of $35,000")
+    assert r2.event_id == r.event_id and core.repo.get_event(r.event_id).is_complete()
+    assert core.repo.latest_inspiration(r.event_id).analysis_mode == "vision_llm"
+
+
+async def test_photo_with_event_details_and_partial_failure(db_url):
+    from eventos.integrations.vision_provider import ImageRef
+
+    from .conftest import build_core
+
+    bad = "data:image/png;base64,BAD"
+    core = build_core(db_url, vision=FakeVision(fail_on={bad}))
+    h = MessageHandler(core)
+    r = await h.handle(SENDER, "I love this look! garden wedding in San Jose on 2027-06-12 for 150 guests, budget $35k",
+                       images=[ImageRef(bad), ImageRef("data:image/png;base64,OK")])
+    assert core.repo.get_event(r.event_id).is_complete()
+    assert "Could not read: image 1" in r.text and "peonies" in r.text
+
+
+def test_image_refs_from_metadata_and_storage():
+    from eventos.main_agent.agent import attachments_enabled_message
+
+    rid = uuid4()
+    msg = ChatMessage(content=[
+        StartSessionContent(type="start-session"),
+        ResourceContent(resource_id=uuid4(), resource=Resource(uri="opaque://x", metadata={
+            "mime_type": "image/png", "url": "https://cdn.example.com/a.png"})),
+        ResourceContent(resource_id=rid, resource=Resource(uri="agent-storage://agentverse.ai/v1/storage/abc",
+                                                           metadata={"mime_type": "image/jpeg"})),
+        ResourceContent(resource_id=uuid4(), resource=Resource(uri="https://x/doc.pdf", metadata={"mime_type": "application/pdf"})),
+    ])
+    _, _, images, started = parse_incoming(msg)
+    assert started
+    assert images[0].uri == "https://cdn.example.com/a.png"
+    assert images[1].uri.startswith("agent-storage://") and images[1].resource_id == str(rid)
+    assert len(images) == 2  # the PDF is ignored
+    assert attachments_enabled_message().content[0].metadata == {"attachments": "true"}
+
+
+def test_load_image_inlines_and_validates(monkeypatch):
+    import httpx
+    import pytest
+
+    from eventos.integrations import vision_provider as vp
+
+    assert vp.load_image(vp.ImageRef("data:image/png;base64,AAA")) == "data:image/png;base64,AAA"
+    assert vp.load_image(vp.ImageRef("https://res.cloudinary.com/x/y.jpg")).startswith("https://res.cloudinary.com")
+
+    def fake_get(url, **kw):
+        if "big" in url:
+            return httpx.Response(200, content=b"x" * (vp.MAX_IMAGE_BYTES + 1), headers={"content-type": "image/jpeg"})
+        if "html" in url:
+            return httpx.Response(200, content=b"<html>", headers={"content-type": "text/html"})
+        return httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
+
+    monkeypatch.setattr(vp.httpx, "get", fake_get)
+    assert vp.load_image(vp.ImageRef("https://cdn.example.com/a.png")) == "data:image/png;base64,iVBORw=="
+    with pytest.raises(vp.VisionError, match="too large"):
+        vp.load_image(vp.ImageRef("https://cdn.example.com/big.jpg"))
+    with pytest.raises(vp.VisionError, match="not an image"):
+        vp.load_image(vp.ImageRef("https://cdn.example.com/html"))
+    with pytest.raises(vp.VisionError):
+        vp.load_image(vp.ImageRef("agent-storage://x/y"))  # no resource id / key
+
+
+def test_vision_output_cleaned_and_theme_only_from_known_styles():
+    from eventos.agents.inspiration import clean_phrases, theme_from_styles
+
+    assert clean_phrases(["None visible", "color palette", "Floral Arch", "floral arch",
+                          "bare sandy ground with small pebbles and dry earth"]) == ["floral arch"]
+    assert theme_from_styles(["color palette", "pastel", "romantic", "rustic"]) == "romantic rustic"
+    assert theme_from_styles(["pastel", "earthy"]) is None

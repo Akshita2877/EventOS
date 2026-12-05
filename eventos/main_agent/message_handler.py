@@ -18,9 +18,10 @@ from eventos.config import DEMO_DIR
 from eventos.core.execution import StepFailed, UserInputError
 from eventos.core.orchestrator import EventOSCore
 from eventos.integrations.llm_provider import LLMError
+from eventos.integrations.vision_provider import ImageRef
 from eventos.main_agent import formatters as F
 from eventos.models.approval import ApprovalStatus
-from eventos.models.event import EventStatus
+from eventos.models.event import EventBrief, EventStatus
 
 log = logging.getLogger("eventos.handler")
 
@@ -95,13 +96,13 @@ class MessageHandler:
 
     # ------------------------------------------------------------ entry point
     async def handle(self, sender: str, text: str, selection: dict | None = None,
-                     image_urls: list[str] | None = None) -> Reply:
+                     images: list[ImageRef] | None = None) -> Reply:
         text = (text or "").strip()
         event_id = self.core.repo.get_session_event(sender)
         if event_id and not self.core.repo.event_exists(event_id):
             event_id = None
         try:
-            reply = await self._route(sender, text, event_id, selection or {}, image_urls or [])
+            reply = await self._route(sender, text, event_id, selection or {}, images or [])
         except UserInputError as exc:
             reply = Reply(f"{exc}")
         except StepFailed as exc:
@@ -121,13 +122,13 @@ class MessageHandler:
 
     # --------------------------------------------------------------- routing
     async def _route(self, sender: str, text: str, event_id: str | None, selection: dict,
-                     image_urls: list[str]) -> Reply:
+                     images: list[ImageRef]) -> Reply:
         low = text.lower()
         action = selection.get("action")
 
         if action:
             return await self._card_action(sender, event_id, selection)
-        if not text and not image_urls:
+        if not text and not images:
             return Reply(F.HELP_TEXT)
         if re.fullmatch(r"(help|\?|what can you do\??|menu|commands)", low):
             return Reply(F.HELP_TEXT)
@@ -136,6 +137,9 @@ class MessageHandler:
             return Reply("Started fresh. Describe your next event.\n\n" + F.HELP_TEXT)
         if re.search(r"\b(use|load) (the )?(sample|demo) event\b", low):
             return self._sample_event(sender)
+
+        if images:
+            return await self._inspiration_images(sender, text, event_id, images)
 
         if event_id is None:
             if has_event_details(text):
@@ -155,9 +159,6 @@ class MessageHandler:
             return Reply(F.contingency_text(plan, approval), cards)
 
         # -- event details / updates
-        if image_urls:
-            r = await self.core.analyze_inspiration(event_id, image_url=image_urls[0])
-            return Reply(F.inspiration_text(r))
         if brief.status == EventStatus.NEEDS_INFO and has_event_details(text):
             return await self._understand(sender, text, event_id)
         if not re.search(r"\bquote from\b", low):
@@ -294,6 +295,26 @@ class MessageHandler:
         return Reply(F.HELP_TEXT)
 
     # --------------------------------------------------------------- helpers
+    async def _inspiration_images(self, sender: str, text: str, event_id: str | None,
+                                  images: list[ImageRef]) -> Reply:
+        """Photos can arrive at any stage, including the very first message."""
+        prefix = ""
+        if event_id is None or has_event_details(text):
+            if has_event_details(text):  # e.g. photo + "garden wedding in San Jose for 150 guests"
+                understood = await self._understand(sender, text, event_id)
+                event_id = understood.event_id
+            else:  # photo first: start a draft event and ask for details afterwards
+                brief = self.core.repo.save_event(EventBrief())
+                self.core.repo.set_session_event(sender, brief.event_id)
+                event_id = brief.event_id
+                prefix = "Started a new event from your inspiration photos.\n\n"
+        r = await self.core.analyze_inspiration(event_id, text=text, images=images)
+        brief = self.core.repo.get_event(event_id)
+        out = prefix + F.inspiration_text(r, brief)
+        if brief.missing_fields():
+            return Reply(out, [F.event_form_card(brief)], event_id)
+        return Reply(out, event_id=event_id, suggestions=["find vendors", "plan everything"])
+
     async def _understand(self, sender: str, text: str, event_id: str | None) -> Reply:
         r = await self.core.understand(text, event_id)
         self.core.repo.set_session_event(sender, r.brief.event_id)

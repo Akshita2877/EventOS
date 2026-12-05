@@ -80,7 +80,7 @@ More detail: [docs/architecture.md](docs/architecture.md).
 | Module | File | What it does | LLM? |
 |---|---|---|---|
 | A. Event Understanding | `agents/event_understanding.py` | Extracts the brief, validates each field (Pydantic), rejects past dates and invalid values, asks only for missing essentials (type, location, date, guests, budget), and merges follow-ups into the stored brief. | Optional, with a regex parser as fallback |
-| B. Inspiration | `agents/inspiration.py` | Builds a style profile (colors, flowers, decor, venue aesthetic, mood) from text, an image (vision model), or a labeled SAMPLE profile. Produces per-category keywords for vendor ranking. | Optional |
+| B. Inspiration | `agents/inspiration.py` | Builds one style profile (colors, flowers, decor, venue aesthetic, mood) from up to 4 photos (ASI:One vision), text, or a labeled SAMPLE profile. Photos work at any stage, including before the event exists (a draft event is started). Fills the brief's colors and theme when unset, and produces per-category keywords for vendor ranking. | Vision for photos |
 | C. Vendor Discovery | `agents/vendor_discovery.py` | Searches the 4 categories in parallel (Google Places Text Search or demo data), filters by capacity and business status, and ranks with a transparent score (rating, reviews, theme match, price fit, data completeness). | No |
 | D. Compatibility Engine | `agents/compatibility.py` | 12 rule families: venue selected, venue capacity, accessibility, curfew, external catering (with external-vendor fees), kitchen, setup access, delivery windows, insurance, caterer capacity, dietary coverage, photographer timeline (with overtime cost). Each returns COMPATIBLE, CONFLICT or NEEDS_VERIFICATION with evidence and a follow-up. The chat shows this as **Detailed Enquiry Required**: conflicts first, then vendor questions ranked by priority (deal-breakers, then guest inclusion, then operations, then paperwork, then schedule), with duplicate questions merged. | No |
 | E. Budget | `agents/budget.py` | Decimal-only allocation (sums exactly), quote totals (base, service, tax, fees, overtime), deposits and balances, overspend detection, and a bounded search for cheaper conflict-free vendor combinations. | **Never** |
@@ -126,7 +126,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 78 tests, offline
+pytest -q                                   # 83 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -230,7 +230,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          78 tests
+tests/          83 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```
@@ -249,7 +249,7 @@ Compared with the suggested structure, the `tools/` layer was folded into `integ
 ## Known limitations and future work
 
 - **Planner Mode** delegation has not been verified against EventOS. **Interactive Cards** are implemented but have not yet been checked for rendering in ASI:One.
-- **Image inspiration** depends on whether ASI:One forwards images as `ResourceContent` and whether the `asi1` model accepts `image_url` input. Both are unverified. EventOS falls back to asking for a text description.
+- **Image inspiration:** verified that `asi1` analyzes images sent as base64 data URLs; it only fetches remote URLs from `res.cloudinary.com`, so EventOS downloads other images (5 MB limit, up to 4 per message) and inlines them. EventOS announces `{"attachments": "true"}` at session start, as in Fetch.ai's image-agent example. Still to confirm in live ASI:One: the upload button, and how the uploaded file is referenced (an http(s) URL is handled; an Agentverse storage reference is downloaded with `AGENTVERSE_API_KEY` as a best effort).
 - **Live vendors carry no policy data** (Google Places has none), so their compatibility checks are NEEDS_VERIFICATION. Collecting policies from vendor replies would turn these into real results.
 - **PDF quotes** are not parsed (chat is text). Pasted quote text is supported.
 - **Email** is simulated. A real provider (e.g. SendGrid or Gmail API) plugs into `EmailProvider`. Inbound vendor replies are not ingested.

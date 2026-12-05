@@ -42,7 +42,7 @@ from eventos.core.orchestrator import (
 )
 from eventos.models.approval import Approval
 from eventos.models.booking import CompatibilityStatus
-from eventos.models.event import EventBrief
+from eventos.models.event import FIELD_QUESTIONS, EventBrief
 from eventos.models.quotation import Quotation
 from eventos.models.vendor import Vendor
 
@@ -168,7 +168,7 @@ def form_to_text(values: dict) -> str:
 
 
 # --------------------------------------------------------------- inspiration
-def inspiration_text(r: InspirationResult) -> str:
+def inspiration_text(r: InspirationResult, brief: EventBrief | None = None) -> str:
     if r.profile is None:
         return f"## Inspiration\n{r.message}" + (f"\n\n_({r.degraded_reason})_" if r.degraded_reason else "")
     p = r.profile
@@ -184,9 +184,17 @@ def inspiration_text(r: InspirationResult) -> str:
     hints = {k: v for k, v in p.vendor_hints.items() if v}
     if hints:
         out.append("\nShared with vendor discovery & ranking: " + "; ".join(f"{k}: {', '.join(v)}" for k, v in hints.items()))
-    if r.degraded_reason:
-        out.append(f"\n_Note: {r.degraded_reason}_")
-    out.append("\nNext: `find vendors`")
+    if r.brief_updates and brief is not None:
+        filled = {"color_palette": f"colors: {', '.join(brief.color_palette)}", "theme": f"theme: {brief.theme}"}
+        out.append("\nAdded to your event brief: " + "; ".join(filled[f] for f in r.brief_updates if f in filled))
+    for n in p.notes:
+        if n.startswith(("Could not read", "Only the first")):
+            out.append(f"_Note: {n}_")
+    if brief is not None and brief.missing_fields():
+        out.append("\n### Now tell me about the event\n" + "\n".join(f"- {FIELD_QUESTIONS[f]}" for f in brief.missing_fields()))
+        out.append("You can attach more photos at any time.")
+    else:
+        out.append("\nNext: `find vendors`")
     return "\n".join(out)
 
 
@@ -653,12 +661,12 @@ def history_text(runs) -> str:
 
 
 HELP_TEXT = """## EventOS - your event planning operating system
-Describe your event to begin, e.g.:
+Describe your event to begin, or attach inspiration photos (decor, flowers, venues, colors). For example:
 > I want to plan a romantic garden wedding in San Jose for 150 guests with a budget of $35,000 on June 12, 2027.
 
 Then you can say:
 - `plan everything` - vendors + compatibility + budget + tasks in one pass
-- `inspiration: <describe the look>` (or `sample inspiration`)
+- attach photos, or `inspiration: <describe the look>` (or `sample inspiration`)
 - `find vendors` (add `live` or `demo`), `select <vendor>`
 - `check compatibility`, `budget`
 - `load sample quotes`, `compare catering quotes`, `quote from <vendor>: <paste quote>`

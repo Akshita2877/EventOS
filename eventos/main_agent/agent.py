@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from uagents import Agent, Context, Protocol
@@ -32,6 +33,7 @@ from uagents_core.contrib.protocols.chat.cards import (
 
 from eventos.config import PROJECT_ROOT, get_settings
 from eventos.core.orchestrator import EventOSCore
+from eventos.integrations.vision_provider import ImageRef
 from eventos.main_agent.message_handler import MessageHandler
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -70,11 +72,32 @@ def _json_selection(text: str) -> dict | None:
     return None
 
 
-def parse_incoming(msg: ChatMessage) -> tuple[str, dict | None, list[str]]:
-    """Extract (text, card selection, image urls) from a ChatMessage."""
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic")
+URL_METADATA_KEYS = ("url", "uri", "source", "image_url")  # per the Innovation Lab image-agent example
+
+
+def _image_ref(resource, resource_id) -> ImageRef | None:
+    meta = resource.metadata or {}
+    mime = meta.get("mime_type") or meta.get("mimeType") or ""
+    uri = resource.uri or ""
+    looks_like_image = mime.startswith("image/") or uri.lower().split("?")[0].endswith(IMAGE_EXTENSIONS)
+    if urlparse(uri).scheme in ("http", "https") and urlparse(uri).netloc:
+        return ImageRef(uri, str(resource_id), mime or None) if looks_like_image or not mime else None
+    for key in URL_METADATA_KEYS:
+        alt = meta.get(key, "")
+        if urlparse(alt).scheme in ("http", "https") and urlparse(alt).netloc:
+            return ImageRef(alt, str(resource_id), mime or None)
+    if uri and (looks_like_image or not mime):  # e.g. agent-storage:// reference
+        return ImageRef(uri, str(resource_id), mime or None)
+    return None
+
+
+def parse_incoming(msg: ChatMessage) -> tuple[str, dict | None, list[ImageRef], bool]:
+    """Extract (text, card selection, images, session_started) from a ChatMessage."""
     text_parts: list[str] = []
     selection: dict | None = None
-    images: list[str] = []
+    images: list[ImageRef] = []
+    started = False
     for item in msg.content:
         if isinstance(item, TextContent):
             as_selection = _json_selection(item.text)
@@ -90,14 +113,17 @@ def parse_incoming(msg: ChatMessage) -> tuple[str, dict | None, list[str]]:
                 text_parts.append(resp.text)
         elif isinstance(item, ResourceContent):
             resources = item.resource if isinstance(item.resource, list) else [item.resource]
-            for r in resources:
-                if r.metadata.get("mime_type", "").startswith("image/") or r.uri.lower().endswith(
-                    (".png", ".jpg", ".jpeg", ".webp")
-                ):
-                    images.append(r.uri)
+            ref = _image_ref(resources[0], item.resource_id)  # first resource is the primary one
+            if ref:
+                images.append(ref)
         elif isinstance(item, StartSessionContent):
-            continue
-    return "\n".join(text_parts).strip(), selection, images
+            started = True
+    return "\n".join(text_parts).strip(), selection, images, started
+
+
+def attachments_enabled_message() -> ChatMessage:
+    """Tells ASI:One this agent accepts uploads (enables the attach button)."""
+    return ChatMessage(content=[MetadataContent(type="metadata", metadata={"attachments": "true"})])
 
 
 def build_reply(text: str, cards: list) -> ChatMessage:
@@ -141,9 +167,13 @@ def create_agent(core: EventOSCore | None = None, *, local_endpoint: str | None 
     @protocol.on_message(ChatMessage)
     async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
         await ctx.send(sender, ChatAcknowledgement(acknowledged_msg_id=msg.msg_id))
-        text, selection, images = parse_incoming(msg)
+        text, selection, images, started = parse_incoming(msg)
+        if started:
+            await ctx.send(sender, attachments_enabled_message())
+            if not (text or selection or images):
+                return  # bare session start: nothing else to answer yet
         ctx.logger.info(f"chat from {sender[:16]}...: {text[:80]!r} selection={selection} images={len(images)}")
-        reply = await handler.handle(sender, text, selection=selection, image_urls=images)
+        reply = await handler.handle(sender, text, selection=selection, images=images)
         await ctx.send(sender, build_reply(reply.text, reply.cards))
 
     @protocol.on_message(ChatAcknowledgement)

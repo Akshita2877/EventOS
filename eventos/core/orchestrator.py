@@ -21,7 +21,11 @@ from eventos.agents.event_understanding import (
     EventUnderstandingAgent,
     UnderstandingResult,
 )
-from eventos.agents.inspiration import InspirationAgent, InspirationResult
+from eventos.agents.inspiration import (
+    InspirationAgent,
+    InspirationResult,
+    theme_from_styles,
+)
 from eventos.agents.negotiation import NegotiationAgent
 from eventos.agents.quotation import QuotationAgent, QuoteComparison, normalize
 from eventos.agents.vendor_discovery import (
@@ -40,7 +44,11 @@ from eventos.integrations.places_provider import (
     DiscoveryProvider,
     GooglePlacesProvider,
 )
-from eventos.integrations.vision_provider import VisionProvider, build_vision_provider
+from eventos.integrations.vision_provider import (
+    ImageRef,
+    VisionProvider,
+    build_vision_provider,
+)
 from eventos.models.approval import Approval, ApprovalAction, ApprovalStatus
 from eventos.models.booking import (
     Booking,
@@ -134,7 +142,7 @@ class EventOSCore:
         self.llm = llm
         self._today = today
         self.understanding = EventUnderstandingAgent(llm, today=today)
-        self.inspiration = InspirationAgent(llm, vision)
+        self.inspiration = InspirationAgent(llm, vision, settings.agentverse_api_key)
         self.discovery = VendorDiscoveryAgent(demo_provider, places, settings.vendor_source)
         self.compat = CompatibilityEngine()
         self.budget = BudgetAgent()
@@ -224,18 +232,32 @@ class EventOSCore:
 
     # --------------------------------------------------------- 2. inspiration
     async def analyze_inspiration(self, event_id: str, text: str | None = None,
-                                  image_url: str | None = None, sample: bool = False) -> InspirationResult:
+                                  images: list[ImageRef] | None = None, sample: bool = False) -> InspirationResult:
         self._ctx(event_id)
         if sample:
             fn = lambda: self.inspiration.sample(event_id)  # noqa: E731
-        elif image_url:
-            fn = lambda: self.inspiration.from_image(event_id, image_url)  # noqa: E731
+        elif images:
+            fn = lambda: self.inspiration.from_images(event_id, images, text or "")  # noqa: E731
         else:
             fn = lambda: self.inspiration.from_text(event_id, text or "")  # noqa: E731
-        result: InspirationResult = await run_step(self.repo, "inspiration", "analyze", event_id, fn, timeout_s=45)
+        result: InspirationResult = await run_step(self.repo, "inspiration", "analyze", event_id, fn, timeout_s=90)
         if result.profile:
             self.repo.save_inspiration(result.profile)
+            result.brief_updates = self._apply_inspiration_to_brief(event_id, result.profile)
         return result
+
+    def _apply_inspiration_to_brief(self, event_id: str, profile) -> list[str]:
+        """Fill the brief's palette / theme from the profile only when the user hasn't set them."""
+        brief = self.repo.get_event(event_id)
+        updates: dict = {}
+        if not brief.color_palette and profile.colors:
+            updates["color_palette"] = profile.colors[:4]
+        theme = theme_from_styles(profile.style_keywords)
+        if not brief.theme and theme:
+            updates["theme"] = theme
+        if updates:
+            self.repo.save_event(brief.model_copy(update=updates))
+        return list(updates)
 
     # ----------------------------------------------------------- 3. discovery
     async def discover_vendors(self, event_id: str, source: str | None = None,

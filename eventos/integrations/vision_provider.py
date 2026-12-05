@@ -1,29 +1,96 @@
 """Vision provider abstraction for inspiration images.
 
-Uses the ASI:One OpenAI-compatible endpoint with an ``image_url`` content part. Whether a
-given ASI model accepts images is not guaranteed by the docs we verified, so every failure
-is surfaced as ``VisionError`` and the caller falls back to asking for a text description.
+Uses the ASI:One OpenAI-compatible endpoint with an ``image_url`` content part. Verified
+behaviour: ``asi1`` analyzes images sent as base64 data URLs, but only fetches remote URLs
+from res.cloudinary.com, so other images are downloaded and inlined first (``load_image``).
+Every failure surfaces as ``VisionError`` and the caller asks for a text description.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
+
+import httpx
 
 from eventos.integrations.llm_provider import LLMError, parse_json_object
 
 log = logging.getLogger("eventos.vision")
 
 VISION_PROMPT = (
-    "You analyze event inspiration images. Return JSON with keys: style_keywords (list), "
-    "colors (list of color names), decor_elements (list), flowers (list), venue_aesthetic "
-    "(list), mood (string). Only describe what is visible; do not guess brands or places."
+    "You analyze event inspiration images (weddings, parties). Return JSON with keys: "
+    "style_keywords (e.g. romantic, rustic, boho, modern, glam, garden), colors (color names), "
+    "decor_elements (e.g. floral arch, candles, string lights), flowers (flower names), "
+    "venue_aesthetic (e.g. outdoor garden, ballroom, barn), mood (one short sentence). "
+    "Every list item must be a short 1-3 word phrase. Use an empty list when nothing applies; "
+    "never write 'none'. Only describe what is visible; do not guess brands or places."
 )
 
 
 class VisionError(RuntimeError):
     pass
+
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+# The ASI:One API only fetches image URLs from this host itself; anything else is sent as a data URL.
+ASI1_FETCHABLE_HOSTS = ("res.cloudinary.com",)
+
+
+@dataclass(frozen=True)
+class ImageRef:
+    """An image attached to a chat message."""
+
+    uri: str
+    resource_id: str | None = None
+    mime_type: str | None = None
+
+
+def _data_url(content: bytes, mime_type: str) -> str:
+    if not mime_type.startswith("image/"):
+        raise VisionError(f"attachment is not an image ({mime_type})")
+    if len(content) > MAX_IMAGE_BYTES:
+        raise VisionError(f"image is too large ({len(content) // 1024} KB; limit {MAX_IMAGE_BYTES // 1024 // 1024} MB)")
+    return f"data:{mime_type};base64,{base64.b64encode(content).decode()}"
+
+
+def load_image(ref: ImageRef, agentverse_api_key: str | None = None) -> str:
+    """Return something the vision model accepts: a data URL (or a URL on an allowed host).
+
+    * http(s) URLs are downloaded and inlined.
+    * agent-storage references are downloaded from Agentverse storage with the API key
+      (best effort: the docs only show outbound use of Agentverse storage).
+    """
+    uri = ref.uri.strip()
+    if uri.startswith("data:image/"):
+        return uri
+    scheme = urlparse(uri).scheme
+    if scheme in ("http", "https"):
+        if urlparse(uri).netloc in ASI1_FETCHABLE_HOSTS:
+            return uri
+        try:
+            resp = httpx.get(uri, timeout=15, follow_redirects=True, headers={"User-Agent": "EventOS/0.1"})
+        except httpx.HTTPError as exc:
+            raise VisionError(f"could not download the image ({type(exc).__name__})") from exc
+        if resp.status_code != 200:
+            raise VisionError(f"could not download the image (HTTP {resp.status_code})")
+        mime = (resp.headers.get("content-type") or ref.mime_type or "").split(";")[0].strip()
+        return _data_url(resp.content, mime)
+    if ref.resource_id and agentverse_api_key:
+        from uagents_core.config import AgentverseConfig
+        from uagents_core.storage import ExternalStorage
+
+        try:
+            data = ExternalStorage(api_token=agentverse_api_key,
+                                   storage_url=AgentverseConfig().storage_endpoint).download(ref.resource_id)
+            content = base64.b64decode(data["contents"])
+        except Exception as exc:  # noqa: BLE001
+            raise VisionError(f"could not read the image from Agentverse storage ({exc})") from exc
+        return _data_url(content, data.get("mime_type") or ref.mime_type or "")
+    raise VisionError("the image link could not be read")
 
 
 class VisionProvider(ABC):

@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from eventos.config import DEMO_DIR
 from eventos.integrations.llm_provider import LLMError, LLMProvider
-from eventos.integrations.vision_provider import VisionError, VisionProvider
+from eventos.integrations.vision_provider import (
+    ImageRef,
+    VisionError,
+    VisionProvider,
+    load_image,
+)
 from eventos.models.event import InspirationProfile, InspirationSource
 
 STYLES = ["romantic", "rustic", "boho", "bohemian", "modern", "minimalist", "glam", "classic",
@@ -30,6 +35,8 @@ DECOR = ["floral arch", "arch", "string lights", "fairy lights", "lanterns", "ca
 VENUE_AESTHETICS = ["garden", "outdoor garden", "terrace", "lawn", "vineyard", "barn", "ballroom",
                     "rooftop", "beach", "conservatory", "greenhouse", "estate", "courtyard", "loft"]
 
+MAX_IMAGES = 4
+
 LLM_SYSTEM = """You turn an event-style description into JSON with keys:
 style_keywords, colors, decor_elements, flowers, venue_aesthetic (all lists of short phrases),
 mood (short string). Only include what the description states or directly implies."""
@@ -42,6 +49,28 @@ def _match(text: str, vocab: list[str]) -> list[str]:
         if re.search(rf"\b{re.escape(term)}\b", low) and not any(term in f for f in found):
             found.append(term)
     return found
+
+
+_EMPTY_PREFIXES = ("none", "no ", "not ", "n/a", "nothing", "unknown")
+_GENERIC = {"color palette", "colour palette", "palette", "colors", "image", "photo"}
+
+
+def clean_phrases(values: list[str], max_words: int = 4) -> list[str]:
+    """Drop model filler ('none visible', long sentences, generic words) and duplicates."""
+    out: list[str] = []
+    for v in values:
+        v = str(v).strip().strip(".").lower()
+        if not v or v in _GENERIC or v.startswith(_EMPTY_PREFIXES) or len(v.split()) > max_words:
+            continue
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def theme_from_styles(styles: list[str]) -> str | None:
+    """Theme only from recognised style words (e.g. 'romantic garden'), never free text."""
+    known = [s for s in styles if s in STYLES]
+    return " ".join(known[:2]) or None
 
 
 def _hints(p: InspirationProfile) -> dict[str, list[str]]:
@@ -58,12 +87,14 @@ class InspirationResult:
     profile: InspirationProfile | None
     message: str | None = None
     degraded_reason: str | None = None
+    brief_updates: list[str] = field(default_factory=list)  # brief fields filled from this profile
 
 
 class InspirationAgent:
-    def __init__(self, llm: LLMProvider, vision: VisionProvider):
+    def __init__(self, llm: LLMProvider, vision: VisionProvider, agentverse_api_key: str | None = None):
         self.llm = llm
         self.vision = vision
+        self.agentverse_api_key = agentverse_api_key
 
     def _finish(self, p: InspirationProfile) -> InspirationProfile:
         return p.model_copy(update={"vendor_hints": _hints(p)})
@@ -98,22 +129,46 @@ class InspirationAgent:
                                      raw_input=text[:1000], mood=mood, **rules)
         return InspirationResult(self._finish(profile), degraded_reason=degraded)
 
-    def from_image(self, event_id: str, image_url: str) -> InspirationResult:
+    def from_images(self, event_id: str, images: list[ImageRef], text: str = "") -> InspirationResult:
+        """Analyze up to MAX_IMAGES images (plus optional text) into ONE merged profile."""
         if not self.vision.available:
             return InspirationResult(None, "Image analysis needs ASI1_API_KEY. Please describe the look in text instead.",
                                      "no vision provider configured")
-        try:
-            data = self.vision.analyze_image(image_url)
-        except VisionError as exc:
+        fields = {k: [] for k in ("style_keywords", "colors", "decor_elements", "flowers", "venue_aesthetic")}
+        moods: list[str] = []
+        failures: list[str] = []
+        analyzed = 0
+        for i, ref in enumerate(images[:MAX_IMAGES], 1):
+            try:
+                data = self.vision.analyze_image(load_image(ref, self.agentverse_api_key))
+            except VisionError as exc:
+                failures.append(f"image {i}: {exc}")
+                continue
+            analyzed += 1
+            for k in fields:
+                vals = data.get(k) or []
+                fields[k] += [str(v).lower() for v in (vals if isinstance(vals, list) else [vals])]
+            if isinstance(data.get("mood"), str):
+                moods.append(data["mood"])
+        if text.strip():  # words sent alongside the photos ("I love the peonies here")
+            for k, vocab in (("style_keywords", STYLES), ("colors", COLORS), ("decor_elements", DECOR),
+                             ("flowers", FLOWERS), ("venue_aesthetic", VENUE_AESTHETICS)):
+                fields[k] += _match(text, vocab)
+        if analyzed == 0:
             return InspirationResult(
-                None, "I couldn't analyze that image. Please describe the colors, flowers and decor in text.",
-                f"vision analysis failed: {exc}",
-            )
-        fields = {k: [str(v).lower() for v in (data.get(k) or [])] for k in
-                  ("style_keywords", "colors", "decor_elements", "flowers", "venue_aesthetic")}
+                None, "I couldn't analyze that image. Please try another photo or describe the colors, flowers and "
+                "decor in text.", "; ".join(failures) or "no images")
+        fields = {k: clean_phrases(v) for k, v in fields.items()}
+        extra = len(images) - MAX_IMAGES
+        notes = [f"Analyzed {analyzed} of {min(len(images), MAX_IMAGES)} images with the ASI:One vision model."]
+        if extra > 0:
+            notes.append(f"Only the first {MAX_IMAGES} images were analyzed ({extra} skipped).")
+        if failures:
+            notes.append("Could not read: " + "; ".join(failures))
         profile = InspirationProfile(event_id=event_id, source=InspirationSource.IMAGE, analysis_mode="vision_llm",
-                                     raw_input=image_url, mood=data.get("mood"), **fields)
-        return InspirationResult(self._finish(profile))
+                                     raw_input=f"{len(images)} image(s)" + (f" + text: {text[:200]}" if text else ""),
+                                     mood=moods[0] if moods else None, notes=notes, **fields)
+        return InspirationResult(self._finish(profile), degraded_reason="; ".join(failures) or None)
 
     def sample(self, event_id: str) -> InspirationResult:
         with open(DEMO_DIR / "sample_inspiration.json", encoding="utf-8") as f:
