@@ -139,6 +139,23 @@ class CancellationRow(_Timestamps, Base):
     data: Mapped[dict] = mapped_column(JSON)
 
 
+class MoodBoardRow(_Timestamps, Base):
+    """One persistent mood board per event (Inspiration Studio)."""
+
+    __tablename__ = "mood_boards"
+    event_id: Mapped[str] = mapped_column(String(32), ForeignKey("events.event_id"), primary_key=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+class DiscoveryRoundRow(_Timestamps, Base):
+    __tablename__ = "discovery_rounds"
+    __table_args__ = (UniqueConstraint("event_id", "round_no"),)
+    round_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    event_id: Mapped[str] = _event_fk()
+    round_no: Mapped[int] = mapped_column(Integer)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
 class AgentRunRow(Base):
     __tablename__ = "agent_runs"
     run_id: Mapped[str] = mapped_column(String(32), primary_key=True)

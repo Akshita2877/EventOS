@@ -17,8 +17,10 @@ from eventos.database.schema import (
     BudgetRow,
     CancellationRow,
     CompatibilityRow,
+    DiscoveryRoundRow,
     EventRow,
     InspirationRow,
+    MoodBoardRow,
     NegotiationRow,
     QuotationRow,
     SessionRow,
@@ -34,7 +36,8 @@ from eventos.models.booking import (
     CompatibilityResult,
     Negotiation,
 )
-from eventos.models.event import EventBrief, InspirationProfile, new_id
+from eventos.models.event import EventBrief, InspirationProfile, new_id, utcnow
+from eventos.models.inspiration_studio import DiscoveryRound, MoodBoard
 from eventos.models.quotation import Quotation
 from eventos.models.task import EventTask
 from eventos.models.vendor import Vendor
@@ -393,6 +396,40 @@ class Repository:
                 .order_by(CancellationRow.created_at)
             )
             return [CancellationEvent.model_validate(r.data) for r in rows]
+
+    # ------------------------------------------------------ inspiration studio
+    def get_mood_board(self, event_id: str) -> MoodBoard:
+        with self._tx() as s:
+            row = s.get(MoodBoardRow, event_id)
+            return MoodBoard.model_validate(row.data) if row else MoodBoard(event_id=event_id)
+
+    def save_mood_board(self, board: MoodBoard) -> MoodBoard:
+        board = board.model_copy(update={"updated_at": utcnow()})
+        with self._tx() as s:
+            row = s.get(MoodBoardRow, board.event_id)
+            if row is None:
+                s.add(MoodBoardRow(event_id=board.event_id, data=_dump(board)))
+            else:
+                row.data = _dump(board)
+        return board
+
+    def save_round(self, rnd: DiscoveryRound) -> DiscoveryRound:
+        with self._tx() as s:
+            s.merge(DiscoveryRoundRow(round_id=rnd.round_id, event_id=rnd.event_id,
+                                      round_no=rnd.round_no, data=_dump(rnd)))
+        return rnd
+
+    def get_round(self, event_id: str, round_no: int) -> DiscoveryRound | None:
+        with self._tx() as s:
+            row = s.scalars(select(DiscoveryRoundRow).where(
+                DiscoveryRoundRow.event_id == event_id, DiscoveryRoundRow.round_no == round_no)).first()
+            return DiscoveryRound.model_validate(row.data) if row else None
+
+    def list_rounds(self, event_id: str) -> list[DiscoveryRound]:
+        with self._tx() as s:
+            rows = s.scalars(select(DiscoveryRoundRow).where(DiscoveryRoundRow.event_id == event_id)
+                             .order_by(DiscoveryRoundRow.round_no))
+            return [DiscoveryRound.model_validate(r.data) for r in rows]
 
     # -------------------------------------------------------------- agent runs
     def record_run(self, run: AgentRun) -> AgentRun:

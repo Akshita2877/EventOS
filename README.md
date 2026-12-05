@@ -89,13 +89,28 @@ More detail: [docs/architecture.md](docs/architecture.md).
 | H. Coordination | `agents/coordination.py` | Wedding task graph with deadlines relative to the event date. Detects blocked, overdue, upcoming and scheduling-conflict tasks. Generation is idempotent. | No |
 | I. Contingency | `agents/contingency.py` | Cancellation, then requirements, shortlist (re-searches if fewer than 2 feasible options), capacity, dietary, availability, price, venue compatibility, re-costed budget, affected tasks, and finally a replacement proposal that waits for approval. | No |
 
+## Inspiration Studio
+
+Pinterest-style visual discovery inside ASI:One (`agents/inspiration_studio.py`, `integrations/image_search.py`).
+
+1. `find inspiration elegant indian garden wedding` returns 5 images in a carousel (from Pixabay, or Openverse when `PIXABAY_API_KEY` is unset; the source is always labeled).
+2. **Open** an image to get a detail card with **Add to mood board**, **More like this**, **Different direction** and **Back to results**.
+3. **More like this** downloads the image temporarily and has the ASI:One vision model describe its colors, flowers, decor, lighting, tables, venue and architecture. That description becomes the next query, and already-seen images are excluded. Repeat as often as you like.
+4. **Different direction** keeps the aesthetic but rotates one dimension per round: decor, venue, palette, then flowers.
+5. Studio buttons: **View mood board** (with **Remove**), **Previous round**, **New search**, **Finish mood board**.
+6. **Finish** sends all saved images (up to 8) to the vision model in **one** request, producing a collection-level style profile with theme, palette, flowers, decor, lighting, tables, stage, architecture, venue, common patterns, conflicts, recommendations, uncertainties and confidence. The profile is stored, fills the brief's colors and theme if empty, and, when the brief is complete, runs EventOS Core (vendors, compatibility, budget, tasks) for one combined answer.
+
+Rules: browsing never auto-saves; saving never changes the reference image; duplicates are ignored; every round is stored (`discovery_rounds`), and the board (`mood_boards`) survives agent restarts. If vision is unavailable, queries and profiles fall back to image tags and are labeled "tags only / not visually analyzed". Provider failures never touch saved images.
+
+Pixabay terms: responses are cached for 24h, result URLs are used only for temporary display (the board stores ids and refreshes URLs through the API), every result shows its source and contributor, and the API key never leaves the request. Text commands work without cards: `add 2`, `more like 3`, `different 2`, `open 1`, `remove 1`, `back`, `round 2`, `view mood board`, `finish mood board`.
+
 ## Shared event memory
 
 All state lives in SQLite through SQLAlchemy 2. Point `DATABASE_URL` at PostgreSQL and it works unchanged: the `data` columns use the `JSON` type.
 
 Every table carries `event_id`:
 
-`events` (brief + current vendor selections), `inspiration_profiles`, `vendors`, `quotations`, `compatibility_evaluations`, `budget_snapshots`, `negotiations`, `bookings`, `approvals`, `tasks`, `cancellations`, `agent_runs` (every module invocation with status, attempts, duration and error), and `sessions` (chat sender to active event).
+`events` (brief + current vendor selections), `inspiration_profiles`, `vendors`, `quotations`, `compatibility_evaluations`, `budget_snapshots`, `negotiations`, `bookings`, `approvals`, `tasks`, `cancellations`, `mood_boards`, `discovery_rounds`, `agent_runs` (every module invocation with status, attempts, duration and error), and `sessions` (chat sender to active event).
 
 Modules never keep private memory. Each orchestrator step loads an `EventContext` snapshot from the database and writes its results back. That is why the contingency module can reuse the caterer requirements, shortlist, quotes, compatibility rules, budget and task graph that other modules produced earlier.
 
@@ -126,7 +141,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 85 tests, offline
+pytest -q                                   # 102 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -179,6 +194,8 @@ Use the prompts in [demo/demo_scenario.md](demo/demo_scenario.md) in ASI:One. `p
 | `ASI1_API_KEY` | LLM extraction of briefs, quotes and inspiration; intent classification for free-form messages; image analysis | Deterministic parsers and keyword routing (recorded as `degraded` in `agent_runs` only when an LLM call was attempted and failed). |
 | `GOOGLE_MAPS_API_KEY` | Live vendor discovery (Places API (New), Text Search must be enabled) | Labeled demo dataset. |
 | `EVENTOS_VENDOR_SOURCE` | `auto` / `demo` / `google`. Users can also say "find vendors live" or "... demo". | `auto` |
+| `PIXABAY_API_KEY` | Inspiration Studio images from Pixabay | Openverse (Creative Commons, no key), labeled |
+| `EVENTOS_IMAGE_PROVIDER` | `auto` / `pixabay` / `openverse` | `auto` |
 | `DATABASE_URL` | Storage location | `sqlite:///eventos.db` |
 
 No email provider key exists, because only the simulated email provider ships.
@@ -230,7 +247,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          85 tests
+tests/          102 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```

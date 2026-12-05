@@ -35,6 +35,8 @@ class Settings:
     vendor_source: str  # "auto" | "demo" | "google"
     enable_cards: bool
     llm_timeout_s: float
+    pixabay_api_key: str | None = None
+    image_provider: str = "auto"  # "auto" (Pixabay if key, else Openverse) | "pixabay" | "openverse"
 
     @property
     def llm_enabled(self) -> bool:
@@ -62,4 +64,6 @@ def get_settings() -> Settings:
         vendor_source=vendor_source,
         enable_cards=_bool("EVENTOS_ENABLE_CARDS", False),
         llm_timeout_s=float(os.getenv("EVENTOS_LLM_TIMEOUT_S", "25")),
+        pixabay_api_key=os.getenv("PIXABAY_API_KEY") or None,
+        image_provider=(os.getenv("EVENTOS_IMAGE_PROVIDER", "auto").strip().lower() or "auto"),
     )

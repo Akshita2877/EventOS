@@ -123,6 +123,10 @@ class VisionProvider(ABC):
     @abstractmethod
     def analyze_image(self, image_url: str) -> dict[str, Any]: ...
 
+    def ask_json(self, images: list[str], system: str, instruction: str) -> dict[str, Any]:
+        """Send one or more images (data URLs) with a custom prompt; return the JSON reply."""
+        raise VisionError("this vision provider does not support custom prompts")
+
 
 class NullVisionProvider(VisionProvider):
     name = "none"
@@ -148,23 +152,36 @@ class ASI1VisionProvider(VisionProvider):
     def available(self) -> bool:
         return True
 
-    def _ask(self, image_url: str, instruction: str) -> str:
+    def _ask(self, image_url: str | list[str], instruction: str, system: str = VISION_PROMPT,
+             max_tokens: int = 600) -> str:
+        urls = image_url if isinstance(image_url, list) else [image_url]
         resp = self._client.chat.completions.create(
             model=self.model,
             messages=[
-                {"role": "system", "content": VISION_PROMPT},
-                {"role": "user", "content": [
-                    {"type": "text", "text": instruction},
-                    {"type": "image_url", "image_url": {"url": image_url}},
-                ]},
+                {"role": "system", "content": system},
+                {"role": "user", "content": [{"type": "text", "text": instruction}]
+                 + [{"type": "image_url", "image_url": {"url": u}} for u in urls]},
             ],
-            max_tokens=600,
+            max_tokens=max_tokens,
             temperature=0,
         )
         content = resp.choices[0].message.content if resp.choices else None
         if not content:
             raise VisionError("vision model returned an empty response")
         return content
+
+    def ask_json(self, images: list[str], system: str, instruction: str) -> dict[str, Any]:
+        try:
+            try:
+                return parse_json_object(self._ask(images, instruction, system, max_tokens=1200))
+            except LLMError:
+                return parse_json_object(self._ask(
+                    images, instruction + "\nReturn ONLY the JSON object, nothing else.", system, max_tokens=1200))
+        except (LLMError, VisionError) as exc:
+            raise VisionError(str(exc)) from exc
+        except Exception as exc:
+            log.warning("vision call failed: %s", exc)
+            raise VisionError(f"vision request failed: {type(exc).__name__}: {exc}") from exc
 
     def analyze_image(self, image_url: str) -> dict[str, Any]:
         try:

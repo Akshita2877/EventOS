@@ -147,6 +147,10 @@ class MessageHandler:
         if re.search(r"\b(use|load) (the )?(sample|demo) event\b", low):
             return self._sample_event(sender)
 
+        studio = self._studio_command(low)
+        if studio is not None:
+            return await self._studio(sender, event_id, studio[0], text, **studio[1])
+
         if images:
             return await self._inspiration_images(sender, text, event_id, images)
 
@@ -307,6 +311,83 @@ class MessageHandler:
             return Reply(F.status_text(await c.status(event_id)))
         return Reply(F.HELP_TEXT)
 
+    # --------------------------------------------------- inspiration studio
+    @staticmethod
+    def _studio_command(low: str) -> tuple[str, dict] | None:
+        """Text commands for the Studio (cards send studio_* actions instead)."""
+        if re.search(r"\b(finish|analy[sz]e|done with|submit)\b.*\bmood ?board\b", low):
+            return "finish", {}
+        if re.search(r"\b(view|show|see|open|review)\b.*\bmood ?board\b|^mood ?board$", low):
+            return "board", {}
+        if re.search(r"inspiration studio|\b(find|show|browse|explore|discover|get)\b.*\binspiration\b|"
+                     r"\bmood ?board ideas\b|\bmore inspiration\b", low) and ":" not in low:
+            return "search", {}
+        if m := re.fullmatch(r"\s*(?:add|save|keep)\s+(?:image\s+)?#?(\d)\s*", low):
+            return "add", {"index": int(m.group(1))}
+        if m := re.fullmatch(r"\s*remove\s+(?:image\s+)?#?(\d)\s*", low):
+            return "remove", {"board_index": int(m.group(1))}
+        if m := re.fullmatch(r"\s*(?:open|view|show)\s+(?:image\s+)?#?(\d)\s*", low):
+            return "view", {"index": int(m.group(1))}
+        if m := re.fullmatch(r"\s*more\s+like\s+(?:this|that|image\s+)?#?(\d)?\s*", low):
+            return "more", {"index": int(m.group(1)) if m.group(1) else None}
+        if m := re.fullmatch(r"\s*different(?:\s+direction)?\s*#?(\d)?\s*", low):
+            return "direction", {"index": int(m.group(1)) if m.group(1) else None}
+        if re.fullmatch(r"\s*(back|previous( round)?|go back)\s*", low):
+            return "round", {"offset": -1}
+        if m := re.fullmatch(r"\s*round\s+(\d+)\s*", low):
+            return "round", {"round_no": int(m.group(1))}
+        return None
+
+    async def _studio(self, sender: str, event_id: str | None, kind: str, text: str, **kw) -> Reply:
+        c = self.core
+        if event_id is None:  # the Studio can be the very first thing a user does
+            if has_event_details(text):
+                event_id = (await self._understand(sender, text, None)).event_id
+            else:
+                brief = c.repo.save_event(EventBrief())
+                c.repo.set_session_event(sender, brief.event_id)
+                event_id = brief.event_id
+        board = c.repo.get_mood_board(event_id)
+        # Resolve "image 2" (current round) / "remove 2" (board) / "more like this" (current focus).
+        if "index" in kw or "board_index" in kw:
+            idx = kw.pop("index", None)
+            bidx = kw.pop("board_index", None)
+            if bidx is not None:
+                if not 1 <= bidx <= len(board.selected_images):
+                    raise UserInputError(f"Your mood board has {len(board.selected_images)} images.")
+                kw["image"] = board.selected_images[bidx - 1].key
+            elif idx is not None:
+                rnd = c.repo.get_round(event_id, board.current_round_no) if board.current_round_no else None
+                if rnd is None:
+                    raise UserInputError("No results yet. Say `find inspiration <your style>` to start.")
+                if not 1 <= idx <= len(rnd.results):
+                    raise UserInputError(f"Pick a number from 1 to {len(rnd.results)}.")
+                kw["image"] = rnd.results[idx - 1].key
+            elif kind in ("more", "direction"):
+                kw["image"] = board.current_reference_key or (board.selected_images[-1].key if board.selected_images else None)
+                if not kw["image"]:
+                    raise UserInputError("Which image? Say e.g. `more like 2`, or tap Open on an image first.")
+        if kind == "finish":
+            result, plan = await c.finish_mood_board(event_id)
+            brief = c.repo.get_event(event_id)
+            cards = F.vendor_carousels(plan.discovery) if plan else [F.event_form_card(brief)]
+            return Reply(F.studio_finish_text(result, plan, brief), cards, event_id,
+                         suggestions=["compare catering quotes", "check compatibility", "view mood board"] if plan else [])
+        if kind == "search":
+            result = await c.studio_action(event_id, "search", text=text)
+        else:
+            result = await c.studio_action(event_id, kind, **kw)
+        compact = self.enable_cards
+        if result.focus is not None:  # detail view (open / add)
+            if kind == "view":
+                c.repo.save_mood_board(result.board.model_copy(update={"current_reference_key": result.focus.key}))
+            return Reply(F.studio_detail_text(result), [F.studio_detail_card(result),
+                                                        F.studio_controls_card(result.board, result.board.current_round_no)],
+                         event_id)
+        if result.round is not None:
+            return Reply(F.studio_round_text(result, compact), F.studio_round_cards(result), event_id)
+        return Reply(F.studio_board_text(result, compact), F.studio_board_cards(result), event_id)
+
     # --------------------------------------------------------------- helpers
     async def _inspiration_images(self, sender: str, text: str, event_id: str | None,
                                   images: list[ImageRef]) -> Reply:
@@ -362,6 +443,19 @@ class MessageHandler:
 
     async def _card_action(self, sender: str, event_id: str | None, sel: dict) -> Reply:
         action = sel.get("action")
+        if isinstance(action, str) and action.startswith("studio_"):
+            kind = action.removeprefix("studio_")
+            if kind == "new":
+                return Reply("What look are you after? e.g. `find inspiration elegant indian garden wedding`",
+                             [F.studio_search_form()], event_id)
+            if kind == "search":
+                return await self._studio(sender, event_id, "search", str(sel.get("query") or ""))
+            kw = {}
+            if sel.get("image"):
+                kw["image"] = str(sel["image"])
+            if sel.get("round_no") is not None:
+                kw["round_no"] = int(sel["round_no"])
+            return await self._studio(sender, event_id, kind, "", **kw)
         if action == "say" and sel.get("text"):
             # A "Next steps" button: behave exactly as if the user typed the prompt.
             return await self._route(sender, str(sel["text"]), event_id, {}, [])

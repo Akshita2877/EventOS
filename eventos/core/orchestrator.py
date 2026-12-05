@@ -26,6 +26,7 @@ from eventos.agents.inspiration import (
     InspirationResult,
     theme_from_styles,
 )
+from eventos.agents.inspiration_studio import InspirationStudio, StudioResult
 from eventos.agents.negotiation import NegotiationAgent
 from eventos.agents.quotation import QuotationAgent, QuoteComparison, normalize
 from eventos.agents.vendor_discovery import (
@@ -35,9 +36,14 @@ from eventos.agents.vendor_discovery import (
 )
 from eventos.config import Settings, get_settings
 from eventos.core.event_context import EventContext, load_context
-from eventos.core.execution import UserInputError, run_step
+from eventos.core.execution import StepFailed, UserInputError, run_step
 from eventos.database.repository import NotFoundError, Repository
 from eventos.integrations.email_provider import EmailProvider, SimulatedEmailProvider
+from eventos.integrations.image_search import (
+    ImageProviderError,
+    ImageSearchProvider,
+    build_image_provider,
+)
 from eventos.integrations.llm_provider import LLMProvider, build_llm_provider
 from eventos.integrations.places_provider import (
     DemoVendorProvider,
@@ -136,6 +142,8 @@ class EventOSCore:
         email: EmailProvider,
         settings: Settings,
         today: date | None = None,
+        image_provider: ImageSearchProvider | None = None,
+        image_provider_error: str | None = None,
     ):
         self.repo = repo
         self.settings = settings
@@ -150,12 +158,20 @@ class EventOSCore:
         self.negotiation = NegotiationAgent(email)
         self.coordination = CoordinationAgent()
         self.contingency = ContingencyAgent(self.compat, self.budget, self.coordination)
+        self.studio = InspirationStudio(repo, image_provider, vision, settings.agentverse_api_key,
+                                        image_provider_error)
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None, **overrides) -> EventOSCore:
         s = settings or get_settings()
         places = GooglePlacesProvider(s.google_maps_api_key) if s.google_maps_api_key else None
+        try:
+            image_provider, image_error = build_image_provider(s), None
+        except ImageProviderError as exc:
+            image_provider, image_error = None, str(exc)
         kwargs = dict(
+            image_provider=image_provider,
+            image_provider_error=image_error,
             repo=Repository(s.database_url),
             llm=build_llm_provider(s),
             vision=build_vision_provider(s),
@@ -258,6 +274,45 @@ class EventOSCore:
         if updates:
             self.repo.save_event(brief.model_copy(update=updates))
         return list(updates)
+
+    # --------------------------------------------------- 2b. inspiration studio
+    async def studio_action(self, event_id: str, action: str, **kw) -> StudioResult:
+        """Run one Inspiration Studio action (search / more / direction / view / add / remove / round / board)."""
+        self._ctx(event_id)
+        brief = self.repo.get_event(event_id)
+        event_word = brief.event_type.value if brief.event_type else "wedding"
+        fns = {
+            "search": lambda: self.studio.search(event_id, kw.get("text", ""), brief),
+            "more": lambda: self.studio.more_like_this(event_id, kw["image"], event_word),
+            "direction": lambda: self.studio.different_direction(event_id, kw["image"], event_word),
+            "view": lambda: self.studio.view(event_id, kw["image"]),
+            "add": lambda: self.studio.add(event_id, kw["image"]),
+            "remove": lambda: self.studio.remove(event_id, kw["image"]),
+            "round": lambda: self.studio.go_to_round(event_id, kw.get("round_no"), kw.get("offset", 0)),
+            "board": lambda: self.studio.board(event_id),
+        }
+        try:
+            return await run_step(self.repo, "inspiration_studio", action, event_id, fns[action], timeout_s=90)
+        except StepFailed as exc:
+            if "StudioError" in exc.error:  # user-facing problem; message already explains it
+                raise UserInputError(exc.error.split(": ", 1)[-1]) from exc
+            raise
+
+    async def finish_mood_board(self, event_id: str) -> tuple[StudioResult, PlanOverview | None]:
+        """Analyze the whole board, hand the profile to EventOS, then run the coordinated plan."""
+        try:
+            result: StudioResult = await run_step(self.repo, "inspiration_studio", "finish", event_id,
+                                                  lambda: self.studio.finish(event_id), timeout_s=150)
+        except StepFailed as exc:
+            if "StudioError" in exc.error:
+                raise UserInputError(exc.error.split(": ", 1)[-1]) from exc
+            raise
+        profile = self.inspiration._finish(InspirationStudio.to_inspiration_profile(event_id, result.profile))
+        self.repo.save_inspiration(profile)
+        self._apply_inspiration_to_brief(event_id, profile)
+        brief = self.repo.get_event(event_id)
+        plan = await self.plan(event_id) if brief.is_complete() else None
+        return result, plan
 
     # ----------------------------------------------------------- 3. discovery
     async def discover_vendors(self, event_id: str, source: str | None = None,

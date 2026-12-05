@@ -676,7 +676,8 @@ Describe your event to begin, or paste links to inspiration photos (decor, flowe
 
 Then you can say:
 - `plan everything` - vendors + compatibility + budget + tasks in one pass
-- paste a photo link (image or Pinterest/venue page) or `add inspiration photo`; or `inspiration: <describe the look>`
+- `find inspiration <style>`: Inspiration Studio (browse photos, More like this, build a mood board)
+- paste a photo link (image or Pinterest/venue page), or `inspiration: <describe the look>`
 - `find vendors` (add `live` or `demo`), `select <vendor>`
 - `check compatibility`, `budget`
 - `load sample quotes`, `compare catering quotes`, `quote from <vendor>: <paste quote>`
@@ -686,3 +687,188 @@ Then you can say:
 - `status`, `history`, `new event`, `use sample event`
 
 EventOS never books, pays or emails anyone without your explicit approval, and labels all demo/simulated data."""
+
+
+# --------------------------------------------------------- inspiration studio
+def _provider_line(provider: str) -> str:
+    if provider == "pixabay":
+        return "_Images from Pixabay (Pixabay Content License)._"
+    return "_Images from Openverse (Creative Commons; licenses vary per image). Add PIXABAY_API_KEY to use Pixabay._"
+
+
+def _studio_image_line(i: int, img, saved: bool) -> str:
+    by = f" by {img.photographer}" if img.photographer else ""
+    mark = " (saved)" if saved else ""
+    return f"{i}. **{img.title()}**{mark}{by} · [source]({img.source_url})"
+
+
+def studio_round_text(r, compact: bool) -> str:
+    rnd, board = r.round, r.board
+    head = {"search": f"Results for **{rnd.query}**",
+            "more_like_this": f"More like **{rnd.reference_image.title() if rnd.reference_image else 'your pick'}**",
+            "different_direction": "A different direction"}[rnd.mode.value]
+    out = [f"## Inspiration Studio · round {rnd.round_no}", head]
+    a = rnd.reference_attributes
+    if a and rnd.mode.value != "search":
+        seen = ", ".join((a.colors[:2] + a.flowers[:1] + a.decor_style[:1] + a.venue[:1]) or a.aesthetic[:2])
+        how = "seen by the vision model" if a.source == "vision" else "from image tags only (no visual analysis)"
+        out.append(f"Based on: {seen} ({how})")
+    if rnd.variation:
+        out.append(f"Changed {rnd.variation}")
+    for n in rnd.notes + r.notes:
+        out.append(f"_Note: {n}_")
+    if not compact:
+        out.append("")
+        out += [_studio_image_line(i, img, board.has(img.key)) for i, img in enumerate(rnd.results, 1)]
+        out.append("\nSay `add 2`, `more like 2`, `different 2`, `view mood board` or `finish mood board`.")
+    else:
+        out.append("Tap **Open** on an image to save it or explore more like it.")
+    out.append(f"Mood board: {len(board.selected_images)} saved")
+    out.append(_provider_line(rnd.provider))
+    return "\n".join(out)
+
+
+def studio_round_cards(r) -> list:
+    rnd, board = r.round, r.board
+    items = []
+    for img in rnd.results:
+        badges = [CarouselBadge(label="In mood board", variant="success")] if board.has(img.key) else None
+        items.append(CarouselItem(
+            id=img.key, image=img.preview_url or None, title=img.title(),
+            subtitle=f"by {img.photographer} · {'Pixabay' if img.provider == 'pixabay' else 'Openverse'}"
+            if img.photographer else ("Pixabay" if img.provider == "pixabay" else "Openverse"),
+            badges=badges, secondary_text=", ".join(img.tags[:5]) or None,
+            primary_cta=CtaAction(label="Open", selection={"action": "studio_view", "image": img.key}, primary=True)))
+    carousel = CarouselCardPayload(title=f"Round {rnd.round_no}", subtitle=rnd.query[:60], items=items)
+    return [carousel, studio_controls_card(board, rnd.round_no)]
+
+
+def studio_search_form() -> FormCardPayload:
+    return FormCardPayload(title="Find inspiration", fields=[FormField(
+        name="query", kind="text", label="Describe the look", required=True,
+        placeholder="elegant indian garden wedding")],
+        submit_cta=CtaAction(label="Search", selection={"action": "studio_search"}, primary=True))
+
+
+def studio_controls_card(board, round_no: int | None) -> CustomCardPayload:
+    n = len(board.selected_images)
+    buttons = [ButtonNode(type="button", label=f"View mood board ({n})", action=ButtonAction(
+        selection={"action": "studio_board"}))]
+    if n:
+        buttons.append(ButtonNode(type="button", label="Finish mood board", primary=True,
+                                  action=ButtonAction(selection={"action": "studio_finish"})))
+    if round_no and round_no > 1:
+        buttons.append(ButtonNode(type="button", label="Previous round", action=ButtonAction(
+            selection={"action": "studio_round", "round_no": round_no - 1})))
+    buttons.append(ButtonNode(type="button", label="New search", action=ButtonAction(
+        selection={"action": "studio_new"})))
+    return CustomCardPayload(root=SectionNode(type="section", title="Inspiration Studio",
+                                              children=[GroupNode(type="group", direction="row", gap=8,
+                                                                  children=buttons)]))
+
+
+def studio_detail_text(r) -> str:
+    img, board = r.focus, r.board
+    saved = board.has(img.key)
+    lines = [f"## {img.title()}", f"Tags: {', '.join(img.tags[:8]) or '-'}"]
+    if img.photographer:
+        lines.append(f"By {img.photographer} · [view on {img.provider.title()}]({img.source_url})")
+    if img.license:
+        lines.append(f"License: {img.license}")
+    if r.message:
+        lines.append(f"**{r.message}**")
+    lines.append(f"\n{'In your mood board.' if saved else 'Not saved yet.'} Mood board: {len(board.selected_images)} saved")
+    return "\n".join(lines)
+
+
+def studio_detail_card(r) -> DetailCardPayload:
+    img, board = r.focus, r.board
+    saved = board.has(img.key)
+    rows = [DetailSummaryRow(label="Tags", value=", ".join(img.tags[:6]) or "-")]
+    if img.photographer:
+        rows.append(DetailSummaryRow(label="Photo", value=f"{img.photographer} / {img.provider.title()}"))
+    if img.license:
+        rows.append(DetailSummaryRow(label="License", value=img.license))
+    toggle = (CtaAction(label="Remove from mood board", selection={"action": "studio_remove", "image": img.key})
+              if saved else
+              CtaAction(label="Add to mood board", selection={"action": "studio_add", "image": img.key}, primary=True))
+    return DetailCardPayload(title=img.title(), hero_image=img.preview_url or None, summary_rows=rows, ctas=[
+        toggle,
+        CtaAction(label="More like this", selection={"action": "studio_more", "image": img.key}),
+        CtaAction(label="Different direction", selection={"action": "studio_direction", "image": img.key}),
+        CtaAction(label="Back to results", selection={"action": "studio_round"}),
+    ])
+
+
+def studio_board_text(r, compact: bool) -> str:
+    board = r.board
+    out = [f"## Your mood board · {len(board.selected_images)} image{'s' * (len(board.selected_images) != 1)}"]
+    if r.message:
+        out.append(f"**{r.message}**")
+    if not board.selected_images:
+        out.append("Nothing saved yet. Open an image and tap **Add to mood board**.")
+        return "\n".join(out)
+    if not compact:
+        out += [_studio_image_line(i, img, False) for i, img in enumerate(board.selected_images, 1)]
+        out.append("\nSay `remove 2`, `back` or `finish mood board`.")
+    else:
+        out.append("Tap **Remove** to drop an image, or **Finish mood board** to analyze it.")
+    if board.style_profile:
+        out.append(f"Last analysis: {board.style_profile.theme or 'n/a'} (board changed since then)"
+                   if board.style_profile.board_signature != board.signature()
+                   else f"Analyzed: {board.style_profile.theme or 'n/a'}")
+    return "\n".join(out)
+
+
+def studio_board_cards(r) -> list:
+    board = r.board
+    if not board.selected_images:
+        return [studio_controls_card(board, board.current_round_no)]
+    items = [CarouselItem(id=img.key, image=img.preview_url or None, title=img.title(),
+                          subtitle=f"by {img.photographer}" if img.photographer else None,
+                          secondary_text=f"found via: {img.discovery_query}"[:80] if img.discovery_query else None,
+                          primary_cta=CtaAction(label="Remove", selection={"action": "studio_remove", "image": img.key}))
+             for img in board.selected_images]
+    return [CarouselCardPayload(title="Mood board", subtitle=f"{len(items)} saved", items=items),
+            studio_controls_card(board, board.current_round_no)]
+
+
+def studio_finish_text(r, plan, brief) -> str:
+    p = r.profile
+    n = len(p.analyzed_image_keys)
+    mode = (f"Analyzed {n} image{'s' * (n != 1)} together with the ASI:One vision model"
+            if p.analysis_mode == "vision" else "**Built from image tags only - the images were not visually analyzed**")
+    out = [f"# Your wedding aesthetic: {p.theme or 'Mood board analysis'}", f"_{mode}._"]
+    if p.overall_aesthetic:
+        out.append(p.overall_aesthetic)
+    rows = [("Colors", p.color_palette), ("Flowers", p.flowers), ("Decor", p.decor_elements),
+            ("Venue", p.venue_preferences), ("Tables", p.table_settings), ("Stage & entrance", p.stage_and_entrance),
+            ("Architecture", p.architecture), ("Common threads", p.common_patterns)]
+    out += [f"- **{k}:** {', '.join(v)}" for k, v in rows if v]
+    if p.lighting:
+        out.append(f"- **Lighting:** {p.lighting}")
+    if p.recommendations:
+        out.append("\n### Decor & floral suggestions\n" + "\n".join(f"- {x}" for x in p.recommendations))
+    if p.conflicts:
+        out.append("### Mixed signals\n" + "\n".join(f"- {x}" for x in p.conflicts))
+    if p.uncertainties:
+        out.append("_Not clear from the images: " + "; ".join(p.uncertainties) + "_")
+    if p.confidence is not None:
+        out.append(f"_Confidence: {p.confidence:.0%}_")
+    for note in r.notes:
+        out.append(f"_Note: {note}_")
+    out.append(f"\nMood board: {len(r.board.selected_images)} images. The style profile is saved and now guides vendor ranking.")
+    if plan is None:
+        missing = brief.missing_fields()
+        out.append("\n### Next: event details\nTo match vendors and a budget to this look I still need: "
+                   + ", ".join(m.replace("_", " ") for m in missing) + ".")
+        return "\n".join(out)
+    out.append("\n---\n" + discovery_text(plan.discovery, compact=True))
+    out.append("\n---\n" + budget_text(plan.budget))
+    issues = [x for x in plan.compatibility.results if x.status != CompatibilityStatus.COMPATIBLE]
+    out.append("\n---\n## Compatibility\n" + (
+        f"{len(issues)} item(s) need attention. Say `check compatibility` for details." if issues
+        else "All selected vendors work together."))
+    out.append("\n---\n" + tasks_summary(plan.tasks))
+    out.append("\nNothing has been booked or sent. Next: `compare catering quotes`, `negotiate decor`, or `book venue`.")
+    return "\n".join(out)
