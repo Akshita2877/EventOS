@@ -4,7 +4,6 @@ from uuid import uuid4
 
 from uagents_core.contrib.protocols.chat import (
     ChatMessage,
-    MetadataContent,
     Resource,
     ResourceContent,
     StartSessionContent,
