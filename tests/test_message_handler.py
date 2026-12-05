@@ -101,8 +101,9 @@ def test_build_reply_shape():
 
     msg = build_reply("hi", [brief_card(EventBrief(guest_count=10))])
     kinds = [type(c).__name__ for c in msg.content]
-    assert kinds == ["TextContent", "MetadataContent", "EndSessionContent"]
-    assert isinstance(msg.content[1], MetadataContent)
+    assert kinds == ["TextContent", "MetadataContent", "MetadataContent", "EndSessionContent"]
+    assert msg.content[1].metadata == {"attachments": "true"}  # upload support announced on every reply
+    assert "card_kind" in msg.content[2].metadata
 
 
 async def test_next_step_buttons_and_form_card(core):

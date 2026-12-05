@@ -123,11 +123,17 @@ def parse_incoming(msg: ChatMessage) -> tuple[str, dict | None, list[ImageRef], 
 
 def attachments_enabled_message() -> ChatMessage:
     """Tells ASI:One this agent accepts uploads (enables the attach button)."""
-    return ChatMessage(content=[MetadataContent(type="metadata", metadata={"attachments": "true"})])
+    return ChatMessage(content=[MetadataContent(type="metadata", metadata=dict(ATTACHMENTS_METADATA))])
+
+
+ATTACHMENTS_METADATA = {"attachments": "true"}
 
 
 def build_reply(text: str, cards: list) -> ChatMessage:
-    content: list = [TextContent(type="text", text=text)]
+    # Every reply re-announces upload support: ASI:One does not always send StartSessionContent
+    # (e.g. when the agent is @mentioned), so a session-start-only announcement may never happen.
+    content: list = [TextContent(type="text", text=text),
+                     MetadataContent(type="metadata", metadata=dict(ATTACHMENTS_METADATA))]
     for card in cards:
         content.append(create_card_content(card, card_id=uuid4()))
     content.append(EndSessionContent(type="end-session"))
