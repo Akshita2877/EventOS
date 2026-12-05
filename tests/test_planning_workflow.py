@@ -177,3 +177,9 @@ def test_style_tier_ignores_vague_words():
     assert style_tier(StudioStyleProfile(overall_aesthetic="vast, clean grandeur with intimate rituals")) == "standard"
     assert style_tier(StudioStyleProfile(theme="Minimalist Modern Wedding")) == "minimal"
     assert style_tier(StudioStyleProfile(theme="Royal Palace Wedding")) == "luxe"
+
+
+def test_continue_browsing_phrases():
+    for t in ["continue browsing", "continue", "more", "keep going", "continue exploring", "show me more",
+              "next", "more images please", "load more"]:
+        assert MessageHandler._studio_command(t)[0] == "continue", t

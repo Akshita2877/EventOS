@@ -483,8 +483,9 @@ class MessageHandler:
             return "board", {}
         if NO_IDEA.search(low):
             return "explore", {}
-        if re.fullmatch(r"\s*(continue browsing|show me more|more photos|more images|next( batch| page)?|"
-                        r"keep browsing|more options)\s*[.!]?\s*", low):
+        if re.fullmatch(r"\s*(continue|continue (browsing|exploring|discovering|searching)|keep (going|browsing|"
+                        r"exploring)|show (me )?more|more|more (photos|images|pictures|ideas|options|inspiration)|"
+                        r"next( batch| page| round)?|load more|see more)\s*(please)?\s*[.!]?\s*", low):
             return "continue", {}
         if re.fullmatch(r"\s*undo\s*", low):
             return "round", {"offset": -1}
