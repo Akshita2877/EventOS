@@ -31,6 +31,8 @@ CATEGORY_WORDS = {
     "photography": ["photo", "photographer"],
     "decor": ["decor", "florist", "flower", "floral"],
 }
+MENTION = re.compile(r"^\s*@agent1[0-9a-z]{20,}\s*", re.I)
+URL_RE = re.compile(r"https?://\S+", re.I)
 APPROVAL_ID = re.compile(r"\b([A-Fa-f0-9]{4})\b")
 UPDATE_VERBS = re.compile(r"\b(change|update|make it|actually|set|now|increase|decrease|instead|move)\b", re.I)
 
@@ -53,7 +55,7 @@ class Reply:
 
 # Suggested next prompts per intent (shown as "Next steps" buttons when cards are on).
 NEXT_STEPS: dict[str, list[str]] = {
-    "brief_complete": ["plan everything", "sample inspiration", "find vendors demo"],
+    "brief_complete": ["plan everything", "add inspiration photo", "find vendors demo"],
     "plan": ["load sample quotes", "compare catering quotes", "simulate caterer cancellation"],
     "sample_inspiration": ["find vendors", "plan everything"],
     "inspiration": ["find vendors", "plan everything"],
@@ -97,7 +99,14 @@ class MessageHandler:
     # ------------------------------------------------------------ entry point
     async def handle(self, sender: str, text: str, selection: dict | None = None,
                      images: list[ImageRef] | None = None) -> Reply:
-        text = (text or "").strip()
+        # ASI:One prefixes "@agent1q..." when the agent is mentioned in a general chat.
+        text = MENTION.sub("", (text or "")).strip()
+        images = list(images or [])
+        if not re.search(r"\bquote from\b", text, re.I):
+            links = URL_RE.findall(text)
+            if links:  # pasted inspiration links: direct images or pages with a preview image
+                images += [ImageRef(u.rstrip(").,")) for u in links]
+                text = URL_RE.sub("", text).strip()
         event_id = self.core.repo.get_session_event(sender)
         if event_id and not self.core.repo.event_exists(event_id):
             event_id = None
@@ -190,6 +199,7 @@ class MessageHandler:
             (r"compatib|work together|conflict|enquir|inquir|verify", "compatibility"),
             (r"\bbudget\b|\bcost|\bspend|afford|how much", "budget"),
             (r"sample inspiration|demo inspiration", "sample_inspiration"),
+            (r"add (an )?(inspiration )?(photo|picture|image)|upload (a )?(photo|picture|image)", "add_photo"),
             (r"inspiration|\bstyle\b|\blook\b|\bvibe|aesthetic|mood ?board|pinterest", "inspiration"),
             (r"\bfind\b|discover|\bsearch|vendors?\b|venues|caterers|photographers|florists|shortlist", "discover"),
             (r"\bstatus\b|summary|where are we|overview|\bbrief\b", "status"),
@@ -233,6 +243,9 @@ class MessageHandler:
             head = ("# Full plan\n_EventOS Core ran: vendor discovery (4 categories in parallel) -> compatibility -> "
                     "budget + task coordination (in parallel), all on the shared event record._")
             return Reply(head + "\n\n" + body, F.vendor_carousels(p.discovery))
+        if intent == "add_photo":
+            return Reply("Paste a link to an inspiration photo (an image link, or a page like a Pinterest pin), "
+                         "or describe the look in words.", [F.inspiration_form_card()])
         if intent == "sample_inspiration":
             return Reply(F.inspiration_text(await c.analyze_inspiration(event_id, sample=True)))
         if intent == "inspiration":
@@ -352,6 +365,12 @@ class MessageHandler:
         if action == "say" and sel.get("text"):
             # A "Next steps" button: behave exactly as if the user typed the prompt.
             return await self._route(sender, str(sel["text"]), event_id, {}, [])
+        if action == "add_inspiration":
+            if sel.get("image_url"):
+                return await self._route(sender, f"{sel.get('note') or ''} {sel['image_url']}".strip(),
+                                         event_id, {}, [])
+            return Reply("Paste a link to an inspiration photo (an image link, or a page like a Pinterest pin), "
+                         "or describe the look in words.", [F.inspiration_form_card()], event_id)
         if action == "create_event":
             return await self._route(sender, F.form_to_text(sel), event_id, {}, [])
         if event_id is None:

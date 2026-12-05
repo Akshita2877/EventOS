@@ -271,16 +271,22 @@ def test_load_image_inlines_and_validates(monkeypatch):
     def fake_get(url, **kw):
         if "big" in url:
             return httpx.Response(200, content=b"x" * (vp.MAX_IMAGE_BYTES + 1), headers={"content-type": "image/jpeg"})
+        if "pin" in url:
+            return httpx.Response(200, request=httpx.Request("GET", url), headers={"content-type": "text/html"},
+                                  content=b'<head><meta property="og:image" content="https://i.example.com/p.png"></head>')
         if "html" in url:
-            return httpx.Response(200, content=b"<html>", headers={"content-type": "text/html"})
+            return httpx.Response(200, request=httpx.Request("GET", url), content=b"<html>",
+                                  headers={"content-type": "text/html"})
         return httpx.Response(200, content=b"\x89PNG", headers={"content-type": "image/png"})
 
     monkeypatch.setattr(vp.httpx, "get", fake_get)
     assert vp.load_image(vp.ImageRef("https://cdn.example.com/a.png")) == "data:image/png;base64,iVBORw=="
     with pytest.raises(vp.VisionError, match="too large"):
         vp.load_image(vp.ImageRef("https://cdn.example.com/big.jpg"))
-    with pytest.raises(vp.VisionError, match="not an image"):
+    with pytest.raises(vp.VisionError, match="no preview image"):
         vp.load_image(vp.ImageRef("https://cdn.example.com/html"))
+    # A page link (e.g. a Pinterest pin) resolves to its og:image.
+    assert vp.load_image(vp.ImageRef("https://www.pinterest.com/pin/123/")).startswith("data:image/png;base64,")
     with pytest.raises(vp.VisionError):
         vp.load_image(vp.ImageRef("agent-storage://x/y"))  # no resource id / key
 
@@ -292,3 +298,36 @@ def test_vision_output_cleaned_and_theme_only_from_known_styles():
                           "bare sandy ground with small pebbles and dry earth"]) == ["floral arch"]
     assert theme_from_styles(["color palette", "pastel", "romantic", "rustic"]) == "romantic rustic"
     assert theme_from_styles(["pastel", "earthy"]) is None
+
+
+async def test_pasted_photo_link_and_mention_prefix(db_url):
+    from .conftest import build_core
+
+    vision = FakeVision()
+    core = build_core(db_url, vision=vision)
+    h = MessageHandler(core, enable_cards=True)
+
+    import eventos.integrations.vision_provider as vp
+    orig = vp.load_image
+    vp.load_image = lambda ref, key=None: "data:image/png;base64,LINK"
+    import eventos.agents.inspiration as insp
+    insp.load_image = vp.load_image
+    try:
+        r = await h.handle(SENDER, "@agent1qtew4g9pd3are2yteefj8qjyf56qt6fnraewppdl77qfyyf29p40stytrv8 "
+                                   "I love this look https://www.pinterest.com/pin/123/")
+    finally:
+        vp.load_image = orig
+        insp.load_image = orig
+    assert vision.seen == ["data:image/png;base64,LINK"]
+    assert "Inspiration profile" in r.text and "@agent1" not in r.text
+
+
+async def test_add_inspiration_photo_form(core):
+    from uagents_core.contrib.protocols.chat.cards import FormCardPayload
+
+    h = MessageHandler(core, enable_cards=True)
+    await h.handle(SENDER, "use sample event")
+    r = await h.handle(SENDER, "add inspiration photo")
+    form = next(c for c in r.cards if isinstance(c, FormCardPayload))
+    assert [f.name for f in form.fields] == ["image_url", "note"]
+    assert form.submit_cta.selection == {"action": "add_inspiration"}

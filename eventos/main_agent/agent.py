@@ -167,6 +167,10 @@ def create_agent(core: EventOSCore | None = None, *, local_endpoint: str | None 
     @protocol.on_message(ChatMessage)
     async def handle_message(ctx: Context, sender: str, msg: ChatMessage):
         await ctx.send(sender, ChatAcknowledgement(acknowledged_msg_id=msg.msg_id))
+        ctx.logger.info("received content: " + ", ".join(
+            f"{type(c).__name__}" + (f"(uri={c.resource.uri[:60] if not isinstance(c.resource, list) else 'list'})"
+                                     if isinstance(c, ResourceContent) else "")
+            for c in msg.content))
         text, selection, images, started = parse_incoming(msg)
         if started:
             await ctx.send(sender, attachments_enabled_message())

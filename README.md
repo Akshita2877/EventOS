@@ -126,7 +126,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 83 tests, offline
+pytest -q                                   # 85 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -152,7 +152,7 @@ python -m eventos.main_agent.agent          # start the EventOS Planner (Agentve
 
 **Starter prompts:** when the agent connects its mailbox with `AGENTVERSE_API_KEY`, it publishes 4 example prompts in the Agentverse profile's `starter_prompts` field. [AGENT_README.md](AGENT_README.md) also lists the demo prompts as copyable code blocks.
 
-**Interactive Cards** (`uagents-core` 0.4.12, `chat.cards`): set `EVENTOS_ENABLE_CARDS=true` to attach cards to replies. With cards on, long lists move into cards and the text becomes a summary.
+**Interactive Cards** (`uagents-core` 0.4.12, `chat.cards`; verified in live ASI:One: buttons, Select and form submissions reach the agent): set `EVENTOS_ENABLE_CARDS=true` to attach cards to replies. With cards on, long lists move into cards and the text becomes a summary.
 
 **Vendor photos:** live Google vendors show their first Google Places photo with the photographer's attribution. The photo URL is fetched with `skipHttpRedirect=true`, so the API key never appears in a URL. This needs a key with Places photo access; the Google Maps demo key returns no photos, so cards show without images. Demo vendors never get images.
 
@@ -230,7 +230,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          83 tests
+tests/          85 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```
@@ -249,7 +249,7 @@ Compared with the suggested structure, the `tools/` layer was folded into `integ
 ## Known limitations and future work
 
 - **Planner Mode** delegation has not been verified against EventOS. **Interactive Cards** are implemented but have not yet been checked for rendering in ASI:One.
-- **Image inspiration:** verified that `asi1` analyzes images sent as base64 data URLs; it only fetches remote URLs from `res.cloudinary.com`, so EventOS downloads other images (5 MB limit, up to 4 per message) and inlines them. EventOS announces `{"attachments": "true"}` at session start, as in Fetch.ai's image-agent example. Still to confirm in live ASI:One: the upload button, and how the uploaded file is referenced (an http(s) URL is handled; an Agentverse storage reference is downloaded with `AGENTVERSE_API_KEY` as a best effort).
+- **Image inspiration:** verified that `asi1` analyzes images sent as base64 data URLs; it only fetches remote URLs from `res.cloudinary.com`, so EventOS downloads other images (5 MB limit, up to 4 per message) and inlines them. EventOS announces `{"attachments": "true"}` at session start, as in Fetch.ai's image-agent example. Observed in live ASI:One: when EventOS is @mentioned in a general ASI:One chat, uploaded files are **not** forwarded to the agent (text only). So photos can also be added as **pasted links** (a direct image link, or a page such as a Pinterest pin, where EventOS uses the page's `og:image` preview), or through the **Add inspiration photo** form card. Each incoming message's content types are logged, to diagnose uploads in direct agent chats.
 - **Live vendors carry no policy data** (Google Places has none), so their compatibility checks are NEEDS_VERIFICATION. Collecting policies from vendor replies would turn these into real results.
 - **PDF quotes** are not parsed (chat is text). Pasted quote text is supported.
 - **Email** is simulated. A real provider (e.g. SendGrid or Gmail API) plugs into `EmailProvider`. Inbound vendor replies are not ingested.

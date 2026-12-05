@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -57,6 +58,20 @@ def _data_url(content: bytes, mime_type: str) -> str:
     return f"data:{mime_type};base64,{base64.b64encode(content).decode()}"
 
 
+_META_IMAGE = re.compile(
+    r"""<meta[^>]+(?:property|name)\s*=\s*["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]*>""", re.I)
+_CONTENT = re.compile(r"""content\s*=\s*["']([^"']+)["']""", re.I)
+
+
+def _preview_image_url(html: str, base_url: str) -> str | None:
+    """og:image / twitter:image from a page's HTML."""
+    for tag in _META_IMAGE.findall(html[:300_000]):
+        m = _CONTENT.search(tag)
+        if m:
+            return urljoin(base_url, m.group(1).replace("&amp;", "&"))
+    return None
+
+
 def load_image(ref: ImageRef, agentverse_api_key: str | None = None) -> str:
     """Return something the vision model accepts: a data URL (or a URL on an allowed host).
 
@@ -78,6 +93,11 @@ def load_image(ref: ImageRef, agentverse_api_key: str | None = None) -> str:
         if resp.status_code != 200:
             raise VisionError(f"could not download the image (HTTP {resp.status_code})")
         mime = (resp.headers.get("content-type") or ref.mime_type or "").split(";")[0].strip()
+        if mime == "text/html":  # a web page (e.g. Pinterest pin): use its preview image
+            preview = _preview_image_url(resp.text, str(resp.url))
+            if not preview or preview == uri:
+                raise VisionError("that page has no preview image; paste a direct image link instead")
+            return load_image(ImageRef(preview, ref.resource_id), agentverse_api_key)
         return _data_url(resp.content, mime)
     if ref.resource_id and agentverse_api_key:
         from uagents_core.config import AgentverseConfig
@@ -128,27 +148,32 @@ class ASI1VisionProvider(VisionProvider):
     def available(self) -> bool:
         return True
 
+    def _ask(self, image_url: str, instruction: str) -> str:
+        resp = self._client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": VISION_PROMPT},
+                {"role": "user", "content": [
+                    {"type": "text", "text": instruction},
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                ]},
+            ],
+            max_tokens=600,
+            temperature=0,
+        )
+        content = resp.choices[0].message.content if resp.choices else None
+        if not content:
+            raise VisionError("vision model returned an empty response")
+        return content
+
     def analyze_image(self, image_url: str) -> dict[str, Any]:
         try:
-            resp = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": VISION_PROMPT},
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": "Analyze this inspiration image."},
-                            {"type": "image_url", "image_url": {"url": image_url}},
-                        ],
-                    },
-                ],
-                max_tokens=600,
-                temperature=0,
-            )
-            content = resp.choices[0].message.content if resp.choices else None
-            if not content:
-                raise VisionError("vision model returned an empty response")
-            return parse_json_object(content)
+            try:
+                return parse_json_object(self._ask(image_url, "Analyze this inspiration image."))
+            except LLMError:
+                # The model sometimes answers in prose; ask once more, strictly for JSON.
+                return parse_json_object(self._ask(
+                    image_url, "Return ONLY the JSON object described in the instructions, nothing else."))
         except (LLMError, VisionError) as exc:
             raise VisionError(str(exc)) from exc
         except Exception as exc:

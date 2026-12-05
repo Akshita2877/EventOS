@@ -135,6 +135,16 @@ EVENT_FORM_FIELDS = {
 }
 
 
+def inspiration_form_card() -> FormCardPayload:
+    return FormCardPayload(
+        title="Add an inspiration photo",
+        fields=[FormField(name="image_url", kind="text", label="Photo link", required=True,
+                          placeholder="https://... (image, Pinterest pin, venue page)"),
+                FormField(name="note", kind="text", label="What do you like about it? (optional)",
+                          placeholder="the soft pink flowers")],
+        submit_cta=CtaAction(label="Analyze photo", selection={"action": "add_inspiration"}, primary=True))
+
+
 def event_form_card(brief: EventBrief | None = None) -> FormCardPayload:
     """Event details form. For an existing brief, only the missing fields are asked."""
     if brief is None:
@@ -661,12 +671,12 @@ def history_text(runs) -> str:
 
 
 HELP_TEXT = """## EventOS - your event planning operating system
-Describe your event to begin, or attach inspiration photos (decor, flowers, venues, colors). For example:
+Describe your event to begin, or paste links to inspiration photos (decor, flowers, venues, colors). For example:
 > I want to plan a romantic garden wedding in San Jose for 150 guests with a budget of $35,000 on June 12, 2027.
 
 Then you can say:
 - `plan everything` - vendors + compatibility + budget + tasks in one pass
-- attach photos, or `inspiration: <describe the look>` (or `sample inspiration`)
+- paste a photo link (image or Pinterest/venue page) or `add inspiration photo`; or `inspiration: <describe the look>`
 - `find vendors` (add `live` or `demo`), `select <vendor>`
 - `check compatibility`, `budget`
 - `load sample quotes`, `compare catering quotes`, `quote from <vendor>: <paste quote>`
