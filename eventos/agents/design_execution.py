@@ -42,7 +42,7 @@ SERVICE_WORDS = {
 STOP = {"with", "and", "the", "for", "wedding", "event", "style", "soft", "elegant", "touches", "accents", "warm"}
 
 LUXE_WORDS = {"luxury", "luxurious", "royal", "opulent", "grand", "lavish", "glam", "glamorous", "palace", "regal"}
-MINIMAL_WORDS = {"minimal", "minimalist", "simple", "understated", "clean", "modern", "intimate"}
+MINIMAL_WORDS = {"minimal", "minimalist", "simple", "understated", "pared-back", "sparse"}
 TIER_MULTIPLIER = {"minimal": Decimal("0.65"), "standard": Decimal("1.0"), "luxe": Decimal("1.9")}
 INSTALLATION_WORDS = ("hanging", "installation", "canopy", "chandelier", "suspended", "overhead", "ceiling", "arch")
 FLAME_WORDS = ("candle", "candles", "lantern", "lanterns", "diya", "diyas", "fire", "torch")
@@ -143,6 +143,10 @@ def dedupe_across_categories(by_cat: dict[str, list[Vendor]]) -> dict[str, list[
                 continue
             seen[key] = (cat, len(out[cat]))
             out[cat].append(v)
+    # Never leave a category empty because of de-duplication: show the shared business there too.
+    for cat, vs in by_cat.items():
+        if vs and not out.get(cat):
+            out[cat] = list(vs)
     return out
 
 

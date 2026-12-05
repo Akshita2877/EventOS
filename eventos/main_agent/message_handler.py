@@ -21,7 +21,7 @@ from eventos.integrations.llm_provider import LLMError
 from eventos.integrations.vision_provider import ImageRef
 from eventos.main_agent import formatters as F
 from eventos.models.approval import ApprovalStatus
-from eventos.models.event import EventBrief, EventStatus
+from eventos.models.event import EventBrief, EventStatus, WorkflowStage
 
 log = logging.getLogger("eventos.handler")
 
@@ -45,16 +45,19 @@ NO_IDEA = re.compile(
     r"help me (figure|decide|choose|pick|find)|can'?t decide).{0,60}"
     r"(theme|decor|style|look|aesthetic|inspiration|want|vibe|colou?rs?)|"
     r"(theme|decor|style|look|aesthetic).{0,40}(no idea|don'?t know|not sure|undecided)")
+NEW_JOURNEY = re.compile(r"\b(i'?m|i am|we'?re|we are)\s+(planning|organi[sz]ing|hosting|getting married)\b|"
+                         r"\b(new event|start over)\b")
 STYLE_CONFIRM = re.compile(
     r"^\s*(looks? (good|great|right|perfect)|that'?s (right|it|correct|perfect)|yes[,!.]?( (please|that'?s right|"
     r"find (the )?vendors))?|confirm( (the )?style)?|approve (the )?style|find vendors( for (this|it|my mood ?board))?|"
-    r"perfect|correct|go ahead)\s*[.!]?\s*$")
+    r"perfect|correct|go ahead|start planning|confirm( and| &)? (start )?planning|plan it)\s*[.!]?\s*$")
 STUDIO_EXCLUDE = re.compile(r"inspiration\s*:|add (an )?(inspiration )?(photo|picture|image)|"
                             r"upload (a )?(photo|picture|image)|sample inspiration|demo inspiration|https?://")
 MENTION = re.compile(r"^\s*@agent1[0-9a-z]{20,}\s*", re.I)
 URL_RE = re.compile(r"https?://\S+", re.I)
 APPROVAL_ID = re.compile(r"\b([A-Fa-f0-9]{4})\b")
-UPDATE_VERBS = re.compile(r"\b(change|update|make it|actually|set|now|increase|decrease|instead|move)\b", re.I)
+UPDATE_VERBS = re.compile(r"\b(change|update|make it|actually|set|now|increase|decrease|instead|move|reduce|lower|"
+                          r"raise|bump|cut)\b", re.I)
 
 INTENTS = ["create_or_update_event", "inspiration", "discover", "compatibility", "budget", "quotes",
            "negotiate", "book", "tasks", "cancellation", "status", "plan", "help"]
@@ -118,7 +121,7 @@ class MessageHandler:
 
     # ------------------------------------------------------------ entry point
     async def handle(self, sender: str, text: str, selection: dict | None = None,
-                     images: list[ImageRef] | None = None) -> Reply:
+                     images: list[ImageRef] | None = None, session: str | None = None) -> Reply:
         # ASI:One prefixes "@agent1q..." when the agent is mentioned in a general chat.
         text = MENTION.sub("", (text or "")).strip()
         images = list(images or [])
@@ -127,8 +130,16 @@ class MessageHandler:
             if links:  # pasted inspiration links: direct images or pages with a preview image
                 images += [ImageRef(u.rstrip(").,")) for u in links]
                 text = URL_RE.sub("", text).strip()
-        event_id = self.core.repo.get_session_event(sender)
-        if event_id and not self.core.repo.event_exists(event_id):
+        repo = self.core.repo
+        chat_key = f"{sender}#{session}" if session else None
+        event_id = repo.get_session_event(chat_key) if chat_key else None
+        if event_id is None:
+            latest = repo.get_session_event(sender)
+            # A new ASI:One chat that starts planning gets a fresh event; anything else continues.
+            event_id = None if (chat_key and latest and NEW_JOURNEY.search(text.lower())) else latest
+            if event_id is None and latest:
+                repo.set_session_event(sender, None)
+        if event_id and not repo.event_exists(event_id):
             event_id = None
         try:
             reply = await self._route(sender, text, event_id, selection or {}, images or [])
@@ -146,7 +157,11 @@ class MessageHandler:
                 reply.cards.append(F.next_steps_card(reply.suggestions))
         else:
             reply.cards = []
-        reply.event_id = reply.event_id or self.core.repo.get_session_event(sender)
+        reply.event_id = reply.event_id or repo.get_session_event(sender)
+        if reply.event_id:
+            repo.set_session_event(sender, reply.event_id)
+            if chat_key:
+                repo.set_session_event(chat_key, reply.event_id)
         return reply
 
     # --------------------------------------------------------------- routing
@@ -167,10 +182,10 @@ class MessageHandler:
         if re.search(r"\b(use|load) (the )?(sample|demo) event\b", low):
             return self._sample_event(sender)
 
-        if event_id and STYLE_CONFIRM.match(low):
-            board = self.core.repo.get_mood_board(event_id)
-            if board.style_profile and not board.style_profile.confirmed:
-                return await self._studio(sender, event_id, "confirm", text)
+        if event_id and not images:
+            staged = await self._stage_route(sender, event_id, text, low)
+            if staged is not None:
+                return staged
         studio = None if images else self._studio_command(low)  # attached photos take priority
         if studio is not None:
             return await self._studio(sender, event_id, studio[0], text, **studio[1])
@@ -335,6 +350,129 @@ class MessageHandler:
             return Reply(F.status_text(await c.status(event_id)))
         return Reply(F.HELP_TEXT)
 
+    # ------------------------------------------------------ workflow stages
+    def _theme(self, event_id: str) -> str | None:
+        board = self.core.repo.get_mood_board(event_id)
+        return board.style_profile.theme if board.style_profile else None
+
+    def _requirements_or_brief(self, event_id: str, brief: EventBrief, problems: list[str] | None = None) -> Reply:
+        """After the style is confirmed: ask only for missing details, else go to brief confirmation.
+
+        ``problems`` is None right after style confirmation, a list after a requirements submission.
+        """
+        wf = self.core.workflow
+        if wf.missing_requirements(brief):
+            wf.set_stage(event_id, WorkflowStage.EVENT_REQUIREMENTS)
+            text = F.requirements_intro(brief)
+            if problems:
+                text += "\n" + "\n".join(f"_Couldn't use {p}_" for p in problems)
+            return Reply(text, [F.requirements_form(brief)], event_id)
+        wf.set_stage(event_id, WorkflowStage.EVENT_BRIEF_CONFIRMATION)
+        brief = self.core.repo.get_event(event_id)
+        theme = self._theme(event_id)
+        intro = ("## Your inspiration board is ready!\nI already have your key event details; add more with the "
+                 "card (venue type, ZIP, photo/video...) or confirm the brief.\n\n" if problems is None else "")
+        return Reply(intro + F.brief_summary_text(brief, theme, problems or []),
+                     [F.brief_confirm_card(brief, theme), F.requirements_form(brief)], event_id)
+
+    @staticmethod
+    def _details_from_text(text: str) -> dict:
+        found = rule_based_extract(text)
+        values: dict = {}
+        if found.get("event_type"):
+            values["event_type"] = found["event_type"].value
+        if found.get("date"):
+            values["date"] = found["date"].isoformat()
+        if found.get("location"):
+            values["location"] = found["location"]
+        if found.get("guest_count"):
+            values["guests"] = found["guest_count"]
+        if found.get("budget"):
+            values["budget"] = str(found["budget"])
+        if m := re.search(r"\b(\d{5})(?:-\d{4})?\b", text):
+            if not found.get("budget") or m.group(1) not in str(found["budget"]):
+                values["zip_code"] = m.group(1)
+        low = text.lower()
+        if "video" in low:
+            values["photo_video"] = "photography + videography"
+        if found.get("dietary_requirements"):
+            values["dietary"] = ", ".join(found["dietary_requirements"])
+        if found.get("accessibility_requirements"):
+            values["accessibility"] = ", ".join(found["accessibility_requirements"])
+        for word in ("indoor", "outdoor"):
+            if re.search(rf"\b{word}\b", low):
+                values["indoor_outdoor"] = word
+        return values
+
+    async def _submit_requirements(self, event_id: str, values: dict) -> Reply:
+        brief, problems = await self.core.workflow.submit_requirements(event_id, values)
+        return self._requirements_or_brief(event_id, brief, problems)
+
+    async def _full_plan(self, event_id: str) -> Reply:
+        plan = await self.core.workflow.confirm_brief(event_id)
+        text = F.full_plan_text(plan)
+        if not plan.cached_text:
+            self.core.workflow.remember_plan(event_id, text)
+        return Reply(text, F.full_plan_cards(plan), event_id,
+                     suggestions=["find cheaper decorators", "find more venues", "show tasks"])
+
+    async def _stage_route(self, sender: str, event_id: str, text: str, low: str) -> Reply | None:
+        """Routing that depends on where the user is in the inspiration-first journey."""
+        c = self.core
+        brief = c.repo.get_event(event_id)
+        stage = brief.workflow_stage
+        board = c.repo.get_mood_board(event_id)
+        if STYLE_CONFIRM.match(low) and board.style_profile and not board.style_profile.confirmed:
+            return await self._studio(sender, event_id, "confirm", text)
+        if stage == WorkflowStage.EVENT_REQUIREMENTS:
+            values = self._details_from_text(text)
+            if values:
+                return await self._submit_requirements(event_id, values)
+        if stage == WorkflowStage.EVENT_BRIEF_CONFIRMATION:
+            if STYLE_CONFIRM.match(low):
+                return await self._full_plan(event_id)
+            if re.search(r"\bedit( the)? (details|brief)\b|\bchange (details|brief)\b", low):
+                return Reply("What should I change?", [F.requirements_form(brief)], event_id)
+            values = self._details_from_text(text)
+            if values:
+                return await self._submit_requirements(event_id, values)
+        if stage in (WorkflowStage.FINAL_PLAN, WorkflowStage.PLAN_MODIFICATION):
+            wf = c.workflow
+            from eventos.core.planning_workflow import category_from_text
+            if re.search(r"\bcheaper\b|\bless expensive\b|\blower[- ]cost\b|\bbudget[- ]friendly\b", low):
+                cat = category_from_text(low)
+                if cat:
+                    return Reply(F.cheaper_text(cat, await wf.cheaper(event_id, cat)), event_id=event_id,
+                                 suggestions=["budget", "status"])
+            if re.search(r"\b(more|other|additional|different) venues?\b", low):
+                alt, out = await wf.more_venues(event_id)
+                return Reply(f"_Searched again with focus: {alt}._\n\n" + F.discovery_text(out, compact=self.enable_cards),
+                             F.vendor_carousels(out), event_id)
+            if m := re.search(r"\b(different|another|other|new)\s+(\w+)", low):
+                cat = category_from_text(m.group(2))
+                if cat and cat != "venue":
+                    v = await wf.different_vendor(event_id, cat)
+                    compat, budget, _ = await wf.refresh_after_brief_change(event_id, [])
+                    return Reply(f"Switched {cat} to **{v.name}** [{v.provenance_label()}].\n\n"
+                                 + F.compatibility_text(compat) + "\n\n" + F.combined_budget_text(budget), event_id=event_id)
+            if m := re.search(r"colou?r(?:s| palette)?\s+(?:to|into)\s+(.+)", low):
+                plan = await wf.refresh_design(event_id, {"colors": m.group(1).strip(" .")})
+                return Reply("Palette updated; vendor style matches, design checks and inquiry drafts refreshed.\n\n"
+                             + F.design_plan_text(plan, c.repo.get_event(event_id)), F.design_plan_cards(plan), event_id)
+            if has_event_details(text) and (UPDATE_VERBS.search(low) or re.search(r"\b(reduce|lower|raise|bump|cut)\b", low)):
+                result = await c.understand(text, event_id)
+                fields = [f for f in result.updated_fields if f in ("guest_count", "budget", "date", "location")]
+                if fields:
+                    compat, budget, tasks = await wf.refresh_after_brief_change(event_id, fields)
+                    out = [f"Updated {', '.join(f.replace('_', ' ') for f in fields)}. Re-ran the budget (all services) "
+                           f"and venue/vendor checks; vendor shortlists are unchanged."]
+                    out += [F.combined_budget_text(budget) if hasattr(budget, "lines") and hasattr(budget, "reserves")
+                            else F.budget_text(budget), F.compatibility_text(compat)]
+                    if tasks:
+                        out.append(F.tasks_summary(tasks))
+                    return Reply("\n\n".join(out), event_id=event_id)
+        return None
+
     # --------------------------------------------------- inspiration studio
     @staticmethod
     def _studio_command(low: str) -> tuple[str, dict] | None:
@@ -409,15 +547,8 @@ class MessageHandler:
             brief = c.repo.get_event(event_id)
             return Reply(F.studio_finish_text(result, brief), [F.style_confirm_card(result.profile)], event_id)
         if kind == "confirm":
-            brief = c.repo.get_event(event_id)
-            if not brief.location:
-                await c.studio_action(event_id, "confirm")
-                return Reply("Great, style confirmed! Which city is the event in (and roughly how many guests and "
-                             "what budget)? Then I'll find vendors who can create this look.",
-                             [F.event_form_card(brief)], event_id)
-            plan = await c.confirm_style_and_execute(event_id)
-            return Reply(F.design_plan_text(plan, c.repo.get_event(event_id)), F.design_plan_cards(plan), event_id,
-                         suggestions=["view mood board", "budget", "status"])
+            brief = await c.confirm_style(event_id)
+            return self._requirements_or_brief(event_id, brief)
         if kind == "execute":
             plan = await c.execute_design(event_id)
             return Reply(F.design_plan_text(plan, c.repo.get_event(event_id)), F.design_plan_cards(plan), event_id)
@@ -491,6 +622,13 @@ class MessageHandler:
 
     async def _card_action(self, sender: str, event_id: str | None, sel: dict) -> Reply:
         action = sel.get("action")
+        if action == "requirements_submit" and event_id:
+            values = {k: v for k, v in sel.items() if k not in ("action", "approved") and v not in (None, "")}
+            return await self._submit_requirements(event_id, values)
+        if action == "brief_confirm" and event_id:
+            return await self._full_plan(event_id)
+        if action == "brief_edit" and event_id:
+            return Reply("What should I change?", [F.requirements_form(self.core.repo.get_event(event_id))], event_id)
         if isinstance(action, str) and action.startswith("studio_"):
             kind = action.removeprefix("studio_")
             if kind == "new":

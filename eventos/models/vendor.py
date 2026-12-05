@@ -16,6 +16,7 @@ class VendorCategory(str, Enum):
     PHOTOGRAPHY = "photography"
     DECOR = "decor"  # florists & floral decor
     # Design-execution categories (Inspiration Studio vendor hand-off)
+    VIDEOGRAPHY = "videography"
     DECORATOR = "decorator"  # wedding decorators / event design companies
     PLANNER = "planner"
     LIGHTING = "lighting"

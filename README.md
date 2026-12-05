@@ -89,6 +89,21 @@ More detail: [docs/architecture.md](docs/architecture.md).
 | H. Coordination | `agents/coordination.py` | Wedding task graph with deadlines relative to the event date. Detects blocked, overdue, upcoming and scheduling-conflict tasks. Generation is idempotent. | No |
 | I. Contingency | `agents/contingency.py` | Cancellation, then requirements, shortlist (re-searches if fewer than 2 feasible options), capacity, dietary, availability, price, venue compatibility, re-costed budget, affected tasks, and finally a replacement proposal that waits for approval. | No |
 
+## Planning journey (inspiration first)
+
+**Initial carousel → select image → More like this → repeat → build mood board → Finish → analyze aesthetic → collect event details → confirm brief → multi-agent execution → final plan → modifications.**
+
+The stage is stored on the event (`workflow_stage`: inspiration_discovery → mood_board_building → mood_board_review → style_analysis → event_requirements → event_brief_confirmation → agent_execution → final_plan → plan_modification), and each step checks it (`core/planning_workflow.py`):
+
+- **Discovery** never asks for a venue, ZIP, guests or budget. Rounds have **10 images**; the first round shows 10 distinct aesthetics. **Select** marks an image (a "Selected" badge when you go back); then **More like this**, **Different direction**, **Add to mood board**, **Continue browsing**, **Undo**, **View mood board**, **Finish**.
+- **Finish** (needs at least one saved image) analyzes the whole board, then asks you to confirm or refine the style.
+- **Event requirements** appear only after the style is confirmed: a card asking only for unknown essentials (type, date, city/ZIP, guests, budget) plus optional venue type, indoor/outdoor, venue budget, budget scope, photo/video, catering, dietary, accessibility and special requests. Typing the details works too.
+- **Brief confirmation** gives a summary card with **Confirm & start planning** or **Edit details**.
+- **Execution** reuses the existing agents: venue/catering/photography/decor discovery (live Google with ZIP and venue-type keywords) with compatibility, budget and tasks; videographers if requested; design vendors (decorators, florists, planners, lighting, rentals) with style evidence and design checks; one approval for every inquiry draft. Confirming the same brief twice returns the stored plan without re-running agents.
+- **Final plan** has 10 sections: overview, mood board and concept, palette and decor, venues, vendors with reasons, compatibility, a combined deterministic budget (each line labeled quote / estimate / benchmark), timeline, inquiries, next steps. Plus venue, vendor and approval cards.
+- **Modifications** re-run only what changed: `find cheaper decorators` (re-rank by known price), `find more venues` (new venue focus), `find a different photographer`, `change the color palette to …` (design matching and all inquiries rebuilt), `increase the guest count to …` / `reduce the budget to …` (budget, checks and tasks).
+- **Sessions:** each ASI:One chat session ID is logged. A new chat that starts planning ("I'm planning a …") gets a fresh event; other messages continue the latest one.
+
 ## Inspiration Studio: from "no idea" to vendors
 
 The full journey runs inside ASI:One: **discover inspiration, find your aesthetic, build a mood board, find matching vendors, turn it into a plan.**
@@ -144,7 +159,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 114 tests, offline
+pytest -q                                   # 122 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -250,7 +265,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          114 tests
+tests/          122 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```

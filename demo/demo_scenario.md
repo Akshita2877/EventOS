@@ -1,5 +1,15 @@
 # EventOS demo scenario (ASI:One)
 
+## Main journey (inspiration first)
+1. `I'm planning a wedding, but I don't know what decor style I want.` → 10 different looks.
+2. **Select** the 2nd image → **More like this** → 10 related images. Repeat; **Add to mood board** across rounds; try **Different direction**, **Undo**, **Continue browsing**.
+3. **View mood board** → **Finish mood board** → style summary → **Looks right** (or `refine: more pastel, add peonies`).
+4. Fill the **Event details** card (or type `October 17, 2027 in San Jose 95112, 150 guests, budget $50,000, with videography`).
+5. **Confirm & start planning** → the 10-section plan with venues, vendors, compatibility, budget, timeline and inquiries.
+6. Changes: `find cheaper decorators`, `find a different photographer`, `increase the guest count to 180`, `change the color palette to emerald and gold`.
+
+## Other features
+
 Sample event: wedding in San Jose, California, 150 guests, $35,000, romantic garden theme, palette pastel pink / ivory / sage green.
 
 Before recording:

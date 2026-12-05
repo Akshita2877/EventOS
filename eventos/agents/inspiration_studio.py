@@ -36,7 +36,7 @@ from eventos.models.inspiration_studio import (
 
 log = logging.getLogger("eventos.studio")
 
-BATCH_SIZE = 5
+BATCH_SIZE = 10  # images per discovery round
 MAX_FINISH_IMAGES = 8
 
 REFERENCE_SYSTEM = (
@@ -77,7 +77,8 @@ EVENT_WORDS = {"wedding", "reception", "party", "birthday", "gala", "event", "co
 EXPLORE_STYLES: dict[str, list[tuple[str, str]]] = {
     "wedding": [("Traditional Indian", "indian wedding decoration"), ("Modern minimalist", "minimalist wedding table"),
                 ("Luxury floral", "luxury wedding flowers decoration"), ("Garden", "garden wedding ceremony"),
-                ("Royal", "royal wedding hall decoration"), ("Rustic", "rustic wedding decoration"),
+                ("Royal", "royal wedding hall decoration"), ("Pastel", "pastel wedding decoration"),
+                ("Contemporary", "modern wedding reception decor"), ("Rustic", "rustic wedding decoration"),
                 ("Beach", "beach wedding"), ("Boho", "boho wedding decor"), ("Vintage", "vintage wedding table"),
                 ("Classic white", "white wedding flowers decoration")],
     "birthday": [("Balloon party", "birthday balloons decoration"), ("Elegant dinner", "birthday dinner table"),

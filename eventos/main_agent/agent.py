@@ -182,8 +182,10 @@ def create_agent(core: EventOSCore | None = None, *, local_endpoint: str | None 
             await ctx.send(sender, attachments_enabled_message())
             if not (text or selection or images):
                 return  # bare session start: nothing else to answer yet
-        ctx.logger.info(f"chat from {sender[:16]}...: {text[:80]!r} selection={selection} images={len(images)}")
-        reply = await handler.handle(sender, text, selection=selection, images=images)
+        session = str(ctx.session) if getattr(ctx, "session", None) else None
+        ctx.logger.info(f"chat from {sender[:16]}... session={session}: {text[:80]!r} selection={selection} "
+                        f"images={len(images)}")
+        reply = await handler.handle(sender, text, selection=selection, images=images, session=session)
         await ctx.send(sender, build_reply(reply.text, reply.cards))
 
     @protocol.on_message(ChatAcknowledgement)

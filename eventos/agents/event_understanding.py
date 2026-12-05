@@ -129,7 +129,7 @@ def parse_budget(text: str) -> tuple[Decimal | None, str | None]:
             currency = code
             break
     patterns = [
-        r"budget\s*(?:of|is|:|=|around|about|~)?\s*(?:usd\s*)?[$€£₹]?\s*([\d][\d,]*(?:\.\d+)?)\s*(k|m|million)?\b",
+        r"budget\s*(?:of|is|to|:|=|around|about|~)?\s*(?:usd\s*)?[$€£₹]?\s*([\d][\d,]*(?:\.\d+)?)\s*(k|m|million)?\b",
         r"[$€£₹]\s*([\d][\d,]*(?:\.\d+)?)\s*(k|m|million)?\b",
         r"\b([\d][\d,]*(?:\.\d+)?)\s*(k|m)?\s*(?:usd|dollars)\b",
         r"\b([\d][\d,]*(?:\.\d+)?)\s*(k)?\s+budget\b",
@@ -150,7 +150,7 @@ def parse_guest_count(text: str) -> int | None:
         re.I,
     )
     if not m:
-        m = re.search(r"guest\s*count\s*(?:of|is|:|=)?\s*(\d[\d,]*)", text, re.I)
+        m = re.search(r"guest\s*(?:count|list)\s*(?:of|is|to|:|=)?\s*(\d[\d,]*)", text, re.I)
     if m:
         try:
             return int(m.group(1).replace(",", ""))

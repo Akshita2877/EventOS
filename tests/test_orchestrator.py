@@ -14,7 +14,7 @@ async def test_full_plan_uses_shared_state(core, event_id):
     assert set(plan.discovery.selections) == {"venue", "catering", "photography", "decor"}
     assert plan.compatibility.results
     assert plan.budget.total_budget == Decimal("35000.00")
-    assert len(plan.tasks.tasks) == 11
+    assert len(plan.tasks.tasks) == 14
     ctx = core._ctx(event_id)
     # every module wrote to the same event record
     assert ctx.selections and ctx.tasks and ctx.compatibility

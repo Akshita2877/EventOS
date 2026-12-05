@@ -152,7 +152,7 @@ def test_openverse_mapping():
 async def test_search_returns_five_and_persists(studio_core):
     eid = event(studio_core)
     r = await studio_core.studio_action(eid, "search", text="find inspiration elegant indian garden wedding")
-    assert len(r.round.results) == 5 and r.round.round_no == 1
+    assert len(r.round.results) == 10 and r.round.round_no == 1
     assert r.round.query == "elegant indian garden wedding"  # logistics and filler words dropped
     assert r.board.selected_images == []  # browsing never auto-saves
     assert studio_core.repo.get_round(eid, 1).query == r.round.query
@@ -308,8 +308,8 @@ async def test_text_commands_end_to_end(studio_core):
     assert "round 1" in r.text
     r = await h.handle(SENDER, "finish mood board")
     assert "aesthetic: Modern Garden Wedding" in r.text and "Does this capture your style?" in r.text
-    r = await h.handle(SENDER, "looks good")  # draft event without a city: asks for it before vendors
-    assert "Which city" in r.text
+    r = await h.handle(SENDER, "looks good")  # only now: event requirements (nothing asked during discovery)
+    assert "Your inspiration board is ready" in r.text and "Already noted: wedding" in r.text
     assert len(studio_core.repo.get_mood_board(eid).selected_images) == 1
 
 
@@ -324,7 +324,8 @@ async def test_card_flow_end_to_end(studio_core):
     await h.handle(SENDER, "use sample event")
     r = await h.handle(SENDER, "show me wedding inspiration")
     carousel = next(c for c in r.cards if isinstance(c, CarouselCardPayload))
-    assert len(carousel.items) == 5 and carousel.items[0].image.startswith("https://img.test/")
+    assert len(carousel.items) == 10 and carousel.items[0].image.startswith("https://img.test/")
+    assert carousel.items[0].primary_cta.label == "Select" and not carousel.items[0].badges  # nothing pre-selected
     open_sel = carousel.items[0].primary_cta.selection
     r = await h.handle(SENDER, "", selection=open_sel)  # Open
     detail = next(c for c in r.cards if isinstance(c, DetailCardPayload))
@@ -337,8 +338,14 @@ async def test_card_flow_end_to_end(studio_core):
     r = await h.handle(SENDER, "", selection={"action": "studio_finish"})
     assert "Your wedding aesthetic" in r.text
     review = next(c for c in r.cards if type(c).__name__ == "ReviewCardPayload")
-    r = await h.handle(SENDER, "", selection=review.approve_cta.selection)  # "Looks right - find vendors"
-    assert "From mood board to vendors" in r.text and "Decor budget estimate" in r.text
+    r = await h.handle(SENDER, "", selection=review.approve_cta.selection)  # "Looks right"
+    assert "Event brief" in r.text  # sample event already has every essential: straight to brief confirmation
+    brief_card = next(c for c in r.cards if type(c).__name__ == "ReviewCardPayload")
+    assert brief_card.approve_cta.selection == {"action": "brief_confirm"}
+    r = await h.handle(SENDER, "", selection=brief_card.approve_cta.selection)
+    for section in ("1. Event overview", "2. Mood board", "4. Recommended venues", "5. Recommended vendors",
+                    "6. Compatibility", "7. Budget breakdown", "8. Timeline", "10. Next steps"):
+        assert section in r.text, section
     kinds = {"CarouselCardPayload": "carousel", "CustomCardPayload": "custom", "DetailCardPayload": "detail",
              "FormCardPayload": "form", "ReviewCardPayload": "review"}
     for card in r.cards:
@@ -417,15 +424,15 @@ def test_llm_rewrite_must_keep_users_own_style():
 async def test_no_idea_request_shows_diverse_aesthetics(studio_core):
     h = MessageHandler(studio_core)
     r = await h.handle(SENDER, "I'm planning a wedding, but I don't know what decor theme I want.")
-    assert "Let's explore some ideas together" in r.text
+    assert "Let's discover the aesthetic you love" in r.text
     eid = r.event_id
     rnd = studio_core.repo.list_rounds(eid)[-1]
-    assert rnd.mode.value == "explore" and len(rnd.results) == 5
-    assert [i.label for i in rnd.results] == ["Traditional Indian", "Modern minimalist", "Luxury floral", "Garden",
-                                              "Royal"]
+    assert rnd.mode.value == "explore" and len(rnd.results) == 10
+    assert [i.label for i in rnd.results][:7] == ["Traditional Indian", "Modern minimalist", "Luxury floral",
+                                                  "Garden", "Royal", "Pastel", "Contemporary"]
     assert studio_core.repo.get_event(eid).event_type.value == "wedding"  # event captured from the same message
     r = await h.handle(SENDER, "continue browsing")  # next set of aesthetics
-    assert [i.label for i in studio_core.repo.list_rounds(eid)[-1].results][0] == "Rustic"
+    assert [i.label for i in studio_core.repo.list_rounds(eid)[-1].results][0] == "Vintage"  # continues after the first 10 looks
     r = await h.handle(SENDER, "undo")
     assert "round 1" in r.text
 

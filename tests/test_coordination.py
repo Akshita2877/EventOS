@@ -10,7 +10,7 @@ BRIEF = EventBrief(date=date(2027, 6, 12), guest_count=150)
 def test_generation_is_idempotent_and_dated():
     agent = CoordinationAgent()
     tasks = agent.generate(BRIEF, [])
-    assert len(tasks) == 11
+    assert len(tasks) == 14
     venue = next(t for t in tasks if t.key == "confirm_venue")
     assert venue.due_date == date(2026, 12, 14)
     done = venue.model_copy(update={"status": TaskStatus.DONE})

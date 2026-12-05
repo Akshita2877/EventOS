@@ -27,6 +27,20 @@ class EventType(str, Enum):
     OTHER = "other"
 
 
+class WorkflowStage(str, Enum):
+    """Inspiration-first planning journey. Stages only move forward unless the user goes back."""
+
+    INSPIRATION_DISCOVERY = "inspiration_discovery"
+    MOOD_BOARD_BUILDING = "mood_board_building"
+    MOOD_BOARD_REVIEW = "mood_board_review"
+    STYLE_ANALYSIS = "style_analysis"  # profile shown, awaiting confirmation
+    EVENT_REQUIREMENTS = "event_requirements"
+    EVENT_BRIEF_CONFIRMATION = "event_brief_confirmation"
+    AGENT_EXECUTION = "agent_execution"
+    FINAL_PLAN = "final_plan"
+    PLAN_MODIFICATION = "plan_modification"
+
+
 class EventStatus(str, Enum):
     NEEDS_INFO = "needs_info"
     PLANNING = "planning"
@@ -62,8 +76,18 @@ class EventBrief(BaseModel):
     dietary_requirements: list[str] = Field(default_factory=list)
     accessibility_requirements: list[str] = Field(default_factory=list)
     other_constraints: list[str] = Field(default_factory=list)
+    # Requirements collected after the mood board (all optional)
+    zip_code: str | None = None
+    venue_type: str | None = None  # e.g. "garden", "banquet hall", "hotel"
+    indoor_outdoor: str | None = None  # "indoor" | "outdoor" | "either"
+    venue_budget: Decimal | None = Field(default=None, gt=0)
+    budget_covers: str | None = None  # what the total budget includes
+    catering_preferences: str | None = None
+    photo_video: str | None = None  # "photography" | "photography + videography" | "none"
+    special_requests: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     status: EventStatus = EventStatus.NEEDS_INFO
+    workflow_stage: WorkflowStage | None = None
 
     @field_validator("currency")
     @classmethod

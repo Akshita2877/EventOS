@@ -78,7 +78,7 @@ from eventos.models.booking import (
     Negotiation,
     NegotiationStatus,
 )
-from eventos.models.event import EventBrief, EventStatus
+from eventos.models.event import EventBrief, EventStatus, WorkflowStage
 from eventos.models.quotation import Quotation, QuoteStatus
 from eventos.models.task import EventTask, TaskStatus
 from eventos.models.vendor import PriceBasis, Vendor
@@ -186,6 +186,9 @@ class EventOSCore:
         self.contingency = ContingencyAgent(self.compat, self.budget, self.coordination)
         self.studio = InspirationStudio(repo, image_provider, vision, settings.agentverse_api_key,
                                         image_provider_error, llm=llm)
+        from eventos.core.planning_workflow import PlanningWorkflow
+
+        self.workflow = PlanningWorkflow(self)
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None, **overrides) -> EventOSCore:
@@ -323,7 +326,9 @@ class EventOSCore:
             "confirm": lambda: self.studio.confirm(event_id),
         }
         try:
-            return await run_step(self.repo, "inspiration_studio", action, event_id, fns[action], timeout_s=90)
+            result = await run_step(self.repo, "inspiration_studio", action, event_id, fns[action], timeout_s=120)
+            self.workflow.after_studio_action(event_id, action)
+            return result
         except StepFailed as exc:
             if "StudioError" in exc.error:  # user-facing problem; message already explains it
                 raise UserInputError(exc.error.split(": ", 1)[-1]) from exc
@@ -339,6 +344,7 @@ class EventOSCore:
                 raise UserInputError(exc.error.split(": ", 1)[-1]) from exc
             raise
         self._sync_style_to_event(event_id, result.profile)
+        self.workflow.set_stage(event_id, WorkflowStage.STYLE_ANALYSIS)
         return result
 
     def _sync_style_to_event(self, event_id: str, profile) -> None:
@@ -352,9 +358,14 @@ class EventOSCore:
         return result
 
     async def confirm_style_and_execute(self, event_id: str) -> DesignPlan:
-        """User approved the interpretation: run the design-execution workflow."""
+        """User approved the interpretation: run the design-execution workflow directly."""
         await self.studio_action(event_id, "confirm")
         return await self.execute_design(event_id)
+
+    async def confirm_style(self, event_id: str) -> EventBrief:
+        """User approved the interpretation: next stage is the event requirements card."""
+        await self.studio_action(event_id, "confirm")
+        return await self.workflow.start_requirements(event_id)
 
     async def execute_design(self, event_id: str) -> DesignPlan:
         ctx = self._ctx(event_id)
@@ -420,12 +431,20 @@ class EventOSCore:
 
     # ----------------------------------------------------------- 3. discovery
     async def discover_vendors(self, event_id: str, source: str | None = None,
-                               categories: tuple[str, ...] = ALL_CATEGORIES) -> DiscoveryOutcome:
+                               categories: tuple[str, ...] = ALL_CATEGORIES,
+                               keywords: list[str] | None = None) -> DiscoveryOutcome:
         ctx = self._ctx(event_id)
         self._require_complete(ctx)
+        search_brief = ctx.brief
+        if keywords or ctx.brief.venue_type or ctx.brief.indoor_outdoor:
+            prefs = list(keywords or []) + [p for p in (ctx.brief.venue_type, ctx.brief.indoor_outdoor)
+                                            if p and p != "either"]
+            search_brief = ctx.brief.model_copy(update={"venue_preferences": prefs + ctx.brief.venue_preferences})
+        if ctx.brief.zip_code and ctx.brief.zip_code not in (ctx.brief.location or ""):
+            search_brief = search_brief.model_copy(update={"location": f"{ctx.brief.location} {ctx.brief.zip_code}"})
         result: DiscoveryResult = await run_step(
             self.repo, "vendor_discovery", "discover", event_id,
-            lambda: self.discovery.discover(ctx.brief, ctx.inspiration, categories, source),
+            lambda: self.discovery.discover(search_brief, ctx.inspiration, categories, source),
             timeout_s=60, retries=1,
         )
         stored: dict[str, list[Vendor]] = {}

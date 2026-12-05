@@ -711,9 +711,9 @@ def _studio_image_line(i: int, img, saved: bool) -> str:
 def studio_round_text(r, compact: bool) -> str:
     rnd, board = r.round, r.board
     head = {"search": f"Results for **{rnd.query}**",
-            "explore": ("Let's explore some ideas together! Here are five different looks. Open the ones that "
-                        "catch your eye; we'll build your inspiration board from there."
-                        if rnd.round_no == 1 else "Here are five more looks to compare."),
+            "explore": ("Of course! Let's discover the aesthetic you love. Here are different inspiration ideas; "
+                        "select any image to explore more like it, and keep going until you find your style."
+                        if rnd.round_no == 1 else "Here are more looks to compare."),
             "continue": f"More results for **{rnd.query}**",
             "more_like_this": f"More like **{rnd.reference_image.title() if rnd.reference_image else 'your pick'}**",
             "different_direction": "A different direction"}[rnd.mode.value]
@@ -733,7 +733,8 @@ def studio_round_text(r, compact: bool) -> str:
         out.append("\nSay `add 2`, `more like 2`, `different 2`, `continue browsing`, `undo`, `view mood board` "
                    "or `finish mood board`.")
     else:
-        out.append("Tap **Open** on an image to save it or explore more like it.")
+        out.append("Tap **Select** on any image, then **More like this** to explore similar ideas or "
+                   "**Add to mood board** to keep it.")
     out.append(f"Mood board: {len(board.selected_images)} saved")
     out.append(_provider_line(rnd.provider))
     return "\n".join(out)
@@ -743,13 +744,18 @@ def studio_round_cards(r) -> list:
     rnd, board = r.round, r.board
     items = []
     for img in rnd.results:
-        badges = [CarouselBadge(label="In mood board", variant="success")] if board.has(img.key) else None
+        badges = []
+        if img.key == board.current_reference_key:
+            badges.append(CarouselBadge(label="Selected", variant="info"))
+        if board.has(img.key):
+            badges.append(CarouselBadge(label="In mood board", variant="success"))
         items.append(CarouselItem(
             id=img.key, image=img.preview_url or None, title=img.title(),
             subtitle=f"by {img.photographer} · {'Pixabay' if img.provider == 'pixabay' else 'Openverse'}"
             if img.photographer else ("Pixabay" if img.provider == "pixabay" else "Openverse"),
-            badges=badges, secondary_text=", ".join(img.tags[:5]) or None,
-            primary_cta=CtaAction(label="Open", selection={"action": "studio_view", "image": img.key}, primary=True)))
+            badges=badges or None, secondary_text=", ".join(img.tags[:5]) or None,
+            primary_cta=CtaAction(label="Selected" if img.key == board.current_reference_key else "Select",
+                                  selection={"action": "studio_view", "image": img.key}, primary=True)))
     carousel = CarouselCardPayload(title=f"Round {rnd.round_no}", subtitle=rnd.query[:60], items=items)
     return [carousel, studio_controls_card(board, rnd.round_no)]
 
@@ -986,3 +992,258 @@ def design_plan_cards(plan) -> list:
     if plan.approval:
         cards.append(approval_card(plan.approval))
     return cards
+
+
+# ------------------------------------------------- requirements & final plan
+def _opts(*values: str) -> list[FormFieldOption]:
+    return [FormFieldOption(value=v, label=v) for v in values]
+
+
+def requirements_intro(brief) -> str:
+    known = []
+    if brief.event_type:
+        known.append(brief.event_type.value)
+    if brief.date:
+        known.append(brief.date.isoformat())
+    if brief.location:
+        known.append(brief.location)
+    if brief.guest_count:
+        known.append(f"{brief.guest_count} guests")
+    if brief.budget:
+        known.append(f"{usd(brief.budget)} budget")
+    out = ["## Your inspiration board is ready!",
+           "Now let's understand the event details so I can find the right venue and vendors to bring this vision to life."]
+    if known:
+        out.append("Already noted: " + ", ".join(known) + ". I'll only ask for what's missing.")
+    out.append("Fill in the card (optional fields can stay empty), or just type the details, e.g. "
+               "`June 12, 2027 in San Jose 95112, 150 guests, $45,000`.")
+    return "\n".join(out)
+
+
+def requirements_form(brief) -> FormCardPayload:
+    from eventos.core.planning_workflow import PlanningWorkflow
+
+    missing = set(PlanningWorkflow.missing_requirements(brief))
+    fields: list[FormField] = []
+    if "event_type" in missing:
+        fields.append(FormField(name="event_type", kind="select", label="Event type", required=True,
+                                options=_opts("wedding", "birthday", "corporate", "conference", "other")))
+    if "date" in missing:
+        fields.append(FormField(name="date", kind="text", label="Event date", required=True, placeholder="2027-06-12"))
+    if "location" in missing:
+        fields.append(FormField(name="location", kind="text", label="City", required=True, placeholder="San Jose"))
+    if not brief.zip_code:
+        fields.append(FormField(name="zip_code", kind="text", label="ZIP / postal code", placeholder="95112"))
+    if "guest_count" in missing:
+        fields.append(FormField(name="guests", kind="number", label="Expected guests", required=True, placeholder="150"))
+    if "budget" in missing:
+        fields.append(FormField(name="budget", kind="number", label="Total budget (USD)", required=True,
+                                placeholder="45000"))
+    fields += [
+        FormField(name="budget_covers", kind="select", label="Budget covers", options=_opts(
+            "Everything (venue, catering, decor, other)", "Everything except the venue", "Decor and vendors only")),
+        FormField(name="venue_type", kind="select", label="Preferred venue", options=_opts(
+            "Any", "Garden / outdoor estate", "Banquet hall", "Hotel ballroom", "Winery", "Barn / rustic", "Beach")),
+        FormField(name="indoor_outdoor", kind="select", label="Indoor or outdoor", options=_opts("either", "indoor", "outdoor")),
+        FormField(name="venue_budget", kind="number", label="Venue budget (optional)", placeholder="12000"),
+        FormField(name="photo_video", kind="select", label="Photo / video", options=_opts(
+            "photography", "photography + videography", "none")),
+        FormField(name="catering_preferences", kind="text", label="Catering preferences", placeholder="plated dinner, Indian cuisine"),
+    ]
+    if not brief.dietary_requirements:
+        fields.append(FormField(name="dietary", kind="text", label="Dietary needs", placeholder="vegetarian, gluten-free"))
+    if not brief.accessibility_requirements:
+        fields.append(FormField(name="accessibility", kind="text", label="Accessibility", placeholder="wheelchair access"))
+    fields.append(FormField(name="special_requests", kind="text", label="Anything else?", placeholder="live music, late finish"))
+    return FormCardPayload(title="Event details", fields=fields,
+                           submit_cta=CtaAction(label="Submit details", selection={"action": "requirements_submit"},
+                                                primary=True))
+
+
+def brief_summary_text(brief, theme: str | None, problems: list[str]) -> str:
+    rows = [("Event", brief.event_type.value if brief.event_type else "-"),
+            ("Date", brief.date.isoformat() if brief.date else "-"),
+            ("Location", " ".join(dict.fromkeys(x for x in (brief.location, brief.zip_code) if x)) or "-"),
+            ("Guests", str(brief.guest_count) if brief.guest_count else "-"),
+            ("Budget", f"{usd(brief.budget)} {brief.currency}" + (f" ({brief.budget_covers})" if brief.budget_covers else "")
+             if brief.budget else "-"),
+            ("Venue", ", ".join(x for x in (brief.venue_type, brief.indoor_outdoor,
+                                            f"venue budget {usd(brief.venue_budget)}" if brief.venue_budget else None) if x) or "-"),
+            ("Catering", ", ".join(x for x in (brief.catering_preferences, ", ".join(brief.dietary_requirements)) if x) or "-"),
+            ("Photo / video", brief.photo_video or "-"),
+            ("Accessibility", ", ".join(brief.accessibility_requirements) or "-"),
+            ("Special requests", brief.special_requests or "-"),
+            ("Design concept", theme or "-")]
+    out = ["## Event brief", *[f"- **{k}:** {v}" for k, v in rows]]
+    for p in problems:
+        out.append(f"_Couldn't use {p}_")
+    from eventos.core.planning_workflow import PlanningWorkflow
+
+    missing = PlanningWorkflow.missing_requirements(brief)
+    if missing:
+        out.append("\nStill needed: " + ", ".join(m.replace("_", " ") for m in missing) + ".")
+    else:
+        out.append("\nDoes this look right? Say `confirm` to start planning (venues, vendors, compatibility, budget "
+                   "and timeline), or `edit details`.")
+    return "\n".join(out)
+
+
+def brief_confirm_card(brief, theme: str | None) -> ReviewCardPayload:
+    rows = [ReviewSummaryRow(label="Event", value=f"{brief.event_type.value if brief.event_type else '-'} on {brief.date or '-'}"),
+            ReviewSummaryRow(label="Where", value=" ".join(x for x in (brief.location, brief.zip_code) if x) or "-"),
+            ReviewSummaryRow(label="Guests / budget", value=f"{brief.guest_count or '-'} · {usd(brief.budget) if brief.budget else '-'}"),
+            ReviewSummaryRow(label="Design", value=theme or "-")]
+    return ReviewCardPayload(title="Confirm your event brief", summary_rows=rows,
+                             approve_cta=CtaAction(label="Confirm & start planning", selection={"action": "brief_confirm"},
+                                                   primary=True),
+                             reject_cta=CtaAction(label="Edit details", selection={"action": "brief_edit"}))
+
+
+def _vendor_reason(v) -> str:
+    if v.style_evidence and not v.style_evidence[0].startswith("No style evidence"):
+        return v.style_evidence[0][:160]
+    if v.ranking_reasons:
+        return "; ".join(v.ranking_reasons[:3])
+    return "Listing only; no style evidence yet"
+
+
+def full_plan_text(plan) -> str:
+    if plan.cached_text:
+        return "_This brief was already planned; here is the same plan (no agents re-run)._\n\n" + plan.cached_text
+    b, design, core, budget = plan.brief, plan.design, plan.core, plan.budget
+    p = design.profile
+    out = [f"# Your {b.event_type.value if b.event_type else 'event'} plan"]
+    # 1. overview
+    out.append("## 1. Event overview")
+    out.append(f"{b.event_type.value.title() if b.event_type else 'Event'} on {b.date} in {b.location}"
+               f"{' ' + b.zip_code if b.zip_code and b.zip_code not in (b.location or '') else ''} · {b.guest_count} guests · "
+               f"budget {usd(b.budget)}" + (f" · {b.venue_type}" if b.venue_type else ""))
+    # 2. mood board & concept
+    out.append("## 2. Mood board & design concept")
+    out.append(f"**{p.theme or 'Your style'}** ({plan.board_size} saved images, "
+               f"{'vision-analyzed' if p.analysis_mode == 'vision' else 'tags only'}). {design.style_summary}")
+    # 3. palette & recommendations
+    out.append("## 3. Palette & decoration")
+    if p.color_palette:
+        out.append(f"- **Colors:** {', '.join(p.color_palette[:5])}")
+    if p.flowers:
+        out.append(f"- **Flowers:** {', '.join(p.flowers[:4])}")
+    if p.decor_elements:
+        out.append(f"- **Decor:** {', '.join(p.decor_elements[:5])}")
+    out += [f"- {r}" for r in p.recommendations[:4]]
+    # 4. venues
+    out.append("## 4. Recommended venues")
+    venues = [v for v in core.discovery.result.vendors.get("venue", []) if v.shortlisted][:3]
+    sel = core.discovery.selections.get("venue")
+    for v in venues:
+        cap = f"capacity {v.policies.max_capacity}" if v.policies.max_capacity else "capacity unverified"
+        price = f"{usd(v.price_estimate)} ({v.price_basis.value})" if v.price_estimate is not None else "price unavailable"
+        out.append(f"- **{v.name}**{' (proposed)' if sel and sel.vendor_id == v.vendor_id else ''} · "
+                   f"{v.rating or '-'}★ · {cap} · {price}" + (f" · [website]({v.website})" if v.website else "")
+                   + (f"\n    {v.address}" if v.address else ""))
+    if b.venue_budget and budget.venue_cost and budget.venue_cost > b.venue_budget:
+        out.append(f"_Proposed venue estimate {usd(budget.venue_cost)} is above your venue budget {usd(b.venue_budget)}._")
+    # 5-6. vendors with reasons
+    out.append("## 5. Recommended vendors (and why they match)")
+    rows = [("Catering", core.discovery.selections.get("catering")),
+            ("Photography", core.discovery.selections.get("photography"))]
+    if plan.videographers:
+        rows.append(("Videography", plan.videographers[0]))
+    for cat in DESIGN_CATEGORIES:
+        vs = design.shortlist.get(cat) or []
+        rows.append((DESIGN_LABELS[cat], vs[0] if vs else None))
+    for label, v in rows:
+        if v is None:
+            out.append(f"- **{label}:** none found")
+            continue
+        out.append(f"- **{label}: {v.name}** · {v.rating or '-'}★ · {v.provenance_label()}"
+                   + (f" · [website]({v.website})" if v.website else ""))
+        out.append(f"    Why: {_vendor_reason(v)}")
+    # 7. compatibility
+    issues = sorted([r for r in plan.compatibility if r.status != CompatibilityStatus.COMPATIBLE],
+                    key=lambda r: (r.status != CompatibilityStatus.CONFLICT, rule_priority(r.rule)))
+    n_conf = sum(r.status == CompatibilityStatus.CONFLICT for r in issues)
+    n_ok = len(plan.compatibility) - len(issues)
+    out.append(f"## 6. Compatibility: {n_conf} conflicts · {len(issues) - n_conf} to verify · {n_ok} clear")
+    for i, r in enumerate(issues[:8], 1):
+        tag = "Fix" if r.status == CompatibilityStatus.CONFLICT else "Verify"
+        out.append(f"{i}. **{tag}: {r.rule.replace('_', ' ')}**: {r.explanation}" + (f" → {r.follow_up}" if r.follow_up else ""))
+    if len(issues) > 8:
+        out.append(f"_+{len(issues) - 8} more; say `check compatibility` for the full list._")
+    # 8. budget
+    out.append(combined_budget_text(budget, heading="## 7. Budget breakdown"))
+    if budget.over_budget and design.estimate.alternatives:
+        out.append("Ways to save while keeping the look: " + "; ".join(
+            f"{t} (~{usd(s)})" for t, s in design.estimate.alternatives[:3]))
+    out.append("_Estimates are EventOS benchmarks or listing-based; only vendor quotes are confirmed prices._")
+    # 9. timeline
+    out.append("## 8. Timeline & milestones")
+    upcoming = sorted([t for t in core.tasks.tasks if t.due_date], key=lambda t: t.due_date)[:8]
+    out += [f"- {t.due_date}: {t.title}" for t in upcoming]
+    out.append(f"_{len(core.tasks.tasks)} tasks in total; say `show tasks` for dependencies._")
+    # 10. next actions
+    out.append("## 9. Vendor inquiries")
+    if plan.inquiries:
+        out.append(f"{len(plan.inquiries)} drafts ready (not sent): " + ", ".join(n.vendor_name for n in plan.inquiries))
+    if plan.approval:
+        out.append(approval_text(plan.approval))
+    out.append("## 10. Next steps")
+    out.append("- Approve the inquiries above, or ask for changes: `find cheaper decorators`, `find more venues`, "
+               "`change the color palette to emerald and gold`, `increase the guest count to 180`, "
+               "`reduce the budget to $40,000`, `find a different photographer`.")
+    for n in plan.notes:
+        out.append(f"_Note: {n}_")
+    return "\n".join(out)
+
+
+def combined_budget_text(budget, heading: str = "## Budget breakdown") -> str:
+    out = [heading, "| Item | Amount | Basis |\n|---|---|---|"]
+    out += [f"| {x.category} | {usd(x.amount)} | {x.basis} |" for x in budget.lines]
+    out.append(f"| **Total** | **{usd(budget.total)}** | deterministic sum |")
+    if budget.budget is not None:
+        out.append(f"Budget {usd(budget.budget)} → remaining **{usd(budget.remaining)}**"
+                   + (" (**over budget**)" if budget.over_budget else ""))
+    if budget.venue_budget and budget.venue_cost and budget.venue_cost > budget.venue_budget:
+        out.append(f"_Venue estimate {usd(budget.venue_cost)} is above your venue budget {usd(budget.venue_budget)}._")
+    out += [f"_{n}_" for n in budget.notes]
+    return "\n".join(out)
+
+
+def full_plan_cards(plan) -> list:
+    if plan.cached_text:
+        return []
+    cards = []
+    venues = [v for v in plan.core.discovery.result.vendors.get("venue", []) if v.shortlisted][:6]
+    if venues:
+        cards.append(CarouselCardPayload(title="Venues", subtitle=f"{len(venues)} options", items=[CarouselItem(
+            id=v.vendor_id, image=v.image_url, title=v.name,
+            subtitle=f"{v.rating}★" if v.rating is not None else "No rating",
+            secondary_text=(v.address or "")[:80] or None,
+            badges=[CarouselBadge(label="LIVE" if v.source.value == "google_places" else "DEMO",
+                                  variant="info" if v.source.value == "google_places" else "warning")],
+            primary_cta=CtaAction(label="Select", selection={"action": "select", "vendor_id": v.vendor_id}))
+            for v in venues]))
+    for cat in ("catering", "photography"):
+        vs = [v for v in plan.core.discovery.result.vendors.get(cat, []) if v.shortlisted][:6]
+        if vs:
+            cards.append(CarouselCardPayload(title=cat.title(), subtitle=f"{len(vs)} options", items=[CarouselItem(
+                id=v.vendor_id, image=v.image_url, title=v.name,
+                subtitle=f"{v.rating}★" if v.rating is not None else "No rating",
+                primary_cta=CtaAction(label="Select", selection={"action": "select", "vendor_id": v.vendor_id}))
+                for v in vs]))
+    design_cards = [c for c in design_plan_cards(plan.design) if isinstance(c, CarouselCardPayload)]
+    cards += design_cards
+    if plan.approval:
+        cards.append(approval_card(plan.approval))
+    return cards
+
+
+def cheaper_text(category: str, vendors) -> str:
+    out = [f"## Lower-cost {category} options"]
+    for v in vendors:
+        level = (v.price_level or "").replace("PRICE_LEVEL_", "").lower() or None
+        price = (f"{usd(v.price_estimate)} ({v.price_basis.value})" if v.price_estimate is not None
+                 else (f"Google price level: {level}" if level else "price unavailable"))
+        out.append(f"- **{v.name}** · {price} · {v.rating or '-'}★")
+    out.append("_Ranked by known price; options without price data are listed last. Say `select <name>` to switch._")
+    return "\n".join(out)

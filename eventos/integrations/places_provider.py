@@ -47,6 +47,7 @@ CATEGORY_QUERIES: dict[str, str] = {
     "catering": "wedding catering",
     "photography": "wedding photographer",
     "decor": "wedding florist",
+    "videography": "wedding videographer",
     "decorator": "wedding decorator",
     "planner": "wedding planner",
     "lighting": "event lighting rental",

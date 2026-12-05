@@ -14,6 +14,10 @@ WEDDING_TEMPLATE: list[tuple[str, str, str, list[str], int]] = [
     ("book_photography", "Book photographer", "photography", [], 150),
     ("book_catering", "Book caterer", "catering", ["confirm_venue"], 150),
     ("book_decor", "Book florist / decor", "decor", ["confirm_venue"], 120),
+    ("book_decorator", "Book decorator / event designer", "decorator", ["confirm_venue"], 140),
+    ("confirm_design_scope", "Confirm decor scope split (decorator vs florist)", "decorator",
+     ["book_decorator", "book_decor"], 110),
+    ("book_lighting_rentals", "Book lighting and rentals", "rentals", ["book_decorator"], 90),
     ("confirm_guest_count", "Confirm final guest count (RSVPs)", "guests", [], 45),
     ("decor_plan", "Finalize decor plan with florist", "decor", ["book_decor", "confirm_venue"], 60),
     ("catering_quantity", "Send final headcount and dietary list to caterer", "catering",
@@ -21,7 +25,7 @@ WEDDING_TEMPLATE: list[tuple[str, str, str, list[str], int]] = [
     ("final_catering_quote", "Approve final catering quotation", "catering", ["catering_quantity"], 21),
     ("final_floor_plan", "Finalize floor plan", "venue", ["decor_plan", "confirm_guest_count"], 14),
     ("vendor_timeline", "Share day-of timeline with all vendors", "coordination",
-     ["confirm_venue", "book_catering", "book_photography", "book_decor"], 14),
+     ["confirm_venue", "book_catering", "book_photography", "book_decor", "book_lighting_rentals"], 14),
     ("final_payments", "Pay remaining vendor balances", "budget", ["final_catering_quote", "vendor_timeline"], 7),
 ]
 
