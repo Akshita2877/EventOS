@@ -56,9 +56,9 @@ async def test_full_journey_in_order(journey):
     r = await h.handle(SENDER, "view mood board")
     assert "2 images" in r.text and stage(core, eid) == WorkflowStage.MOOD_BOARD_REVIEW
     r = await h.handle(SENDER, "", selection={"action": "studio_finish"})
-    assert "Does this capture your style?" in r.text and stage(core, eid) == WorkflowStage.STYLE_ANALYSIS
-    r = await h.handle(SENDER, "", selection={"action": "studio_confirm"})
-    assert "Your inspiration board is ready" in r.text and stage(core, eid) == WorkflowStage.EVENT_REQUIREMENTS
+    # Finish: analysis + straight to event details (no extra click)
+    assert "aesthetic" in r.text and "Your inspiration board is ready" in r.text
+    assert stage(core, eid) == WorkflowStage.EVENT_REQUIREMENTS
     form = next(c for c in r.cards if type(c).__name__ == "FormCardPayload")
     names = [f.name for f in form.fields]
     assert "event_type" not in names  # already known from the first message ("planning a wedding")
@@ -69,13 +69,11 @@ async def test_full_journey_in_order(journey):
         "guests": 160, "budget": 55000, "venue_type": "Garden / outdoor estate", "indoor_outdoor": "outdoor",
         "venue_budget": 15000, "photo_video": "photography + videography", "dietary": "vegetarian",
         "approved": True})
-    assert "Event brief" in r.text and stage(core, eid) == WorkflowStage.EVENT_BRIEF_CONFIRMATION
+    # Submitting complete details builds the full plan right away.
+    assert "Event brief" in r.text and stage(core, eid) == WorkflowStage.FINAL_PLAN
     brief = core.repo.get_event(eid)
     assert brief.zip_code == "95112" and brief.guest_count == 160 and brief.photo_video.endswith("videography")
     assert brief.location == "San Jose, California"
-    # Confirm the brief -> multi-agent execution -> final plan
-    r = await h.handle(SENDER, "confirm")
-    assert stage(core, eid) == WorkflowStage.FINAL_PLAN
     for section in ("1. Event overview", "2. Mood board & design concept", "3. Palette & decoration",
                     "4. Recommended venues", "5. Recommended vendors", "6. Compatibility", "7. Budget breakdown",
                     "8. Timeline", "9. Vendor inquiries", "10. Next steps"):
@@ -103,11 +101,10 @@ async def test_typed_requirements_and_follow_up(journey):
     core, h = journey
     eid = await _build_board(h, core)
     await h.handle(SENDER, "finish mood board")
-    await h.handle(SENDER, "looks good")
     r = await h.handle(SENDER, "It's on June 12, 2027 in San Jose 95112")
     assert stage(core, eid) == WorkflowStage.EVENT_REQUIREMENTS and "guest" in r.text.lower()
     r = await h.handle(SENDER, "150 guests and a budget of $45,000")
-    assert stage(core, eid) == WorkflowStage.EVENT_BRIEF_CONFIRMATION and "Event brief" in r.text
+    assert stage(core, eid) == WorkflowStage.FINAL_PLAN and "1. Event overview" in r.text
     assert core.repo.get_event(eid).zip_code == "95112"
 
 
@@ -115,9 +112,7 @@ async def test_modifications_after_plan(journey):
     core, h = journey
     eid = await _build_board(h, core)
     await h.handle(SENDER, "finish mood board")
-    await h.handle(SENDER, "looks good")
     await h.handle(SENDER, "June 12, 2027 in San Jose, 150 guests, budget $45,000")
-    await h.handle(SENDER, "confirm")
     r = await h.handle(SENDER, "find cheaper decorators")
     assert "Lower-cost decorator options" in r.text and stage(core, eid) == WorkflowStage.PLAN_MODIFICATION
     before = core.repo.get_selections(eid).get("photography")
@@ -152,8 +147,8 @@ async def test_combined_budget_is_deterministic(journey):
     core, h = journey
     eid = await _build_board(h, core)
     await h.handle(SENDER, "finish mood board")
-    await h.handle(SENDER, "looks good")
-    await h.handle(SENDER, "June 12, 2027 in San Jose, 150 guests, budget $45,000")
+    brief, _ = await core.workflow.submit_requirements(eid, {"date": "2027-06-12", "location": "San Jose",
+                                                             "guests": 150, "budget": 45000})
     plan = await core.workflow.confirm_brief(eid)
     assert plan.budget.total == sum((x.amount for x in plan.budget.lines))
     assert plan.budget.remaining == plan.budget.budget - plan.budget.total

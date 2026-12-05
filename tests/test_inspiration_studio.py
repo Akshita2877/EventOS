@@ -307,8 +307,7 @@ async def test_text_commands_end_to_end(studio_core):
     r = await h.handle(SENDER, "back")
     assert "round 1" in r.text
     r = await h.handle(SENDER, "finish mood board")
-    assert "aesthetic: Modern Garden Wedding" in r.text and "Does this capture your style?" in r.text
-    r = await h.handle(SENDER, "looks good")  # only now: event requirements (nothing asked during discovery)
+    assert "aesthetic: Modern Garden Wedding" in r.text  # Finish -> analysis + event details request
     assert "Your inspiration board is ready" in r.text and "Already noted: wedding" in r.text
     assert len(studio_core.repo.get_mood_board(eid).selected_images) == 1
 
@@ -337,12 +336,7 @@ async def test_card_flow_end_to_end(studio_core):
     assert "round 2" in r.text
     r = await h.handle(SENDER, "", selection={"action": "studio_finish"})
     assert "Your wedding aesthetic" in r.text
-    review = next(c for c in r.cards if type(c).__name__ == "ReviewCardPayload")
-    r = await h.handle(SENDER, "", selection=review.approve_cta.selection)  # "Looks right"
-    assert "Event brief" in r.text  # sample event already has every essential: straight to brief confirmation
-    brief_card = next(c for c in r.cards if type(c).__name__ == "ReviewCardPayload")
-    assert brief_card.approve_cta.selection == {"action": "brief_confirm"}
-    r = await h.handle(SENDER, "", selection=brief_card.approve_cta.selection)
+    # Sample event already has every essential: Finish -> analysis -> full plan in one reply.
     for section in ("1. Event overview", "2. Mood board", "4. Recommended venues", "5. Recommended vendors",
                     "6. Compatibility", "7. Budget breakdown", "8. Timeline", "10. Next steps"):
         assert section in r.text, section

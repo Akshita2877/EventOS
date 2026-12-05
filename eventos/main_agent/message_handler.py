@@ -355,11 +355,9 @@ class MessageHandler:
         board = self.core.repo.get_mood_board(event_id)
         return board.style_profile.theme if board.style_profile else None
 
-    def _requirements_or_brief(self, event_id: str, brief: EventBrief, problems: list[str] | None = None) -> Reply:
-        """After the style is confirmed: ask only for missing details, else go to brief confirmation.
-
-        ``problems`` is None right after style confirmation, a list after a requirements submission.
-        """
+    async def _requirements_or_brief(self, event_id: str, brief: EventBrief,
+                                     problems: list[str] | None = None) -> Reply:
+        """After the mood board: ask only for missing details; once complete, build the full plan right away."""
         wf = self.core.workflow
         if wf.missing_requirements(brief):
             wf.set_stage(event_id, WorkflowStage.EVENT_REQUIREMENTS)
@@ -369,11 +367,9 @@ class MessageHandler:
             return Reply(text, [F.requirements_form(brief)], event_id)
         wf.set_stage(event_id, WorkflowStage.EVENT_BRIEF_CONFIRMATION)
         brief = self.core.repo.get_event(event_id)
-        theme = self._theme(event_id)
-        intro = ("## Your inspiration board is ready!\nI already have your key event details; add more with the "
-                 "card (venue type, ZIP, photo/video...) or confirm the brief.\n\n" if problems is None else "")
-        return Reply(intro + F.brief_summary_text(brief, theme, problems or []),
-                     [F.brief_confirm_card(brief, theme), F.requirements_form(brief)], event_id)
+        summary = F.brief_summary_text(brief, self._theme(event_id), problems or []).split("\nDoes this look right?")[0]
+        plan = await self._full_plan(event_id)
+        return Reply(summary + "\n\n---\n\n" + plan.text, plan.cards, event_id, suggestions=plan.suggestions)
 
     @staticmethod
     def _details_from_text(text: str) -> dict:
@@ -406,7 +402,7 @@ class MessageHandler:
 
     async def _submit_requirements(self, event_id: str, values: dict) -> Reply:
         brief, problems = await self.core.workflow.submit_requirements(event_id, values)
-        return self._requirements_or_brief(event_id, brief, problems)
+        return await self._requirements_or_brief(event_id, brief, problems)
 
     async def _full_plan(self, event_id: str) -> Reply:
         plan = await self.core.workflow.confirm_brief(event_id)
@@ -541,15 +537,17 @@ class MessageHandler:
                     raise UserInputError("Which image? Say e.g. `more like 2`, or tap Open on an image first.")
         if kind == "finish":
             result = await c.finish_mood_board(event_id)
-            brief = c.repo.get_event(event_id)
-            return Reply(F.studio_finish_text(result, brief), [F.style_confirm_card(result.profile)], event_id)
+            brief = await c.confirm_style(event_id)  # no extra click: straight to event details
+            nxt = await self._requirements_or_brief(event_id, brief)
+            return Reply(F.studio_finish_text(result, brief) + "\n\n---\n\n" + nxt.text, nxt.cards, event_id)
         if kind == "refine":
             result = await c.refine_style(event_id, kw.get("changes", {}))
-            brief = c.repo.get_event(event_id)
-            return Reply(F.studio_finish_text(result, brief), [F.style_confirm_card(result.profile)], event_id)
+            brief = await c.confirm_style(event_id)
+            nxt = await self._requirements_or_brief(event_id, brief)
+            return Reply(F.studio_finish_text(result, brief) + "\n\n---\n\n" + nxt.text, nxt.cards, event_id)
         if kind == "confirm":
             brief = await c.confirm_style(event_id)
-            return self._requirements_or_brief(event_id, brief)
+            return await self._requirements_or_brief(event_id, brief)
         if kind == "execute":
             plan = await c.execute_design(event_id)
             return Reply(F.design_plan_text(plan, c.repo.get_event(event_id)), F.design_plan_cards(plan), event_id)

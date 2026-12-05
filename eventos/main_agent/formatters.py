@@ -730,11 +730,11 @@ def studio_round_text(r, compact: bool) -> str:
     if not compact:
         out.append("")
         out += [_studio_image_line(i, img, board.has(img.key)) for i, img in enumerate(rnd.results, 1)]
-        out.append("\nSay `add 2`, `more like 2`, `different 2`, `continue browsing`, `undo`, `view mood board` "
+        out.append("\nSay `add 2`, `more like 2`, `different 2`, `continue`, `undo`, `view mood board` "
                    "or `finish mood board`.")
     else:
-        out.append("Tap **Select** on any image, then **More like this** to explore similar ideas or "
-                   "**Add to mood board** to keep it.")
+        out.append("Tap **Select** on an image (or type `open 2`), then **More like this** (`more like 2`) or "
+                   "**Add to mood board** (`add 2`). Type `continue` for more, `finish mood board` when done.")
     out.append(f"Mood board: {len(board.selected_images)} saved")
     out.append(_provider_line(rnd.provider))
     return "\n".join(out)
@@ -886,8 +886,7 @@ def studio_finish_text(r, brief) -> str:
         out.append(f"_Note: {note}_")
     if r.message:
         out.append(f"**{r.message}**")
-    out.append("\n### Does this capture your style?\nSay `looks good` to find vendors who can create it, or correct me, "
-               "e.g. `refine colors: emerald, gold` or `refine: more royal, less rustic`.")
+    out.append("_Not quite right? Type e.g. `refine colors: emerald, gold` or `refine: more royal, less rustic`._")
     return "\n".join(out)
 
 
@@ -1015,8 +1014,12 @@ def requirements_intro(brief) -> str:
            "Now let's understand the event details so I can find the right venue and vendors to bring this vision to life."]
     if known:
         out.append("Already noted: " + ", ".join(known) + ". I'll only ask for what's missing.")
-    out.append("Fill in the card (optional fields can stay empty), or just type the details, e.g. "
-               "`June 12, 2027 in San Jose 95112, 150 guests, $45,000`.")
+    from eventos.core.planning_workflow import PlanningWorkflow
+    need = {"event_type": "event type", "date": "date", "location": "city or ZIP", "guest_count": "number of guests",
+            "budget": "total budget"}
+    missing = [need[m] for m in PlanningWorkflow.missing_requirements(brief)]
+    out.append(f"**Please tell me: {', '.join(missing)}.** Fill in the card, or simply type it in one message, e.g. "
+               "`June 12, 2027 in San Jose 95112, 150 guests, budget $45,000`. I'll build your full plan right away.")
     return "\n".join(out)
 
 
