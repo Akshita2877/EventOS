@@ -19,7 +19,6 @@ from uagents import Agent, Context, Protocol
 from uagents_core.contrib.protocols.chat import (
     ChatAcknowledgement,
     ChatMessage,
-    EndSessionContent,
     MetadataContent,
     ResourceContent,
     StartSessionContent,
@@ -136,7 +135,8 @@ def build_reply(text: str, cards: list) -> ChatMessage:
                      MetadataContent(type="metadata", metadata=dict(ATTACHMENTS_METADATA))]
     for card in cards:
         content.append(create_card_content(card, card_id=uuid4()))
-    content.append(EndSessionContent(type="end-session"))
+    # No EndSessionContent: the card flow is a multi-turn conversation; ending the session after each reply
+    # can stop ASI:One from delivering replies to later button clicks.
     return ChatMessage(content=content)
 
 
