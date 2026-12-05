@@ -91,25 +91,108 @@ def _words(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-zA-Z][a-zA-Z\-']+", text.lower())]
 
 
+# Words that describe the request or the logistics, not the look.
+META_WORDS = FILLER | {"can", "you", "need", "some", "any", "our", "us", "we", "am", "is", "are", "be", "do",
+                       "plan", "planning", "upcoming", "next", "year", "month", "day", "date", "budget", "guests",
+                       "guest", "people", "dollars", "usd", "on", "at", "it", "this", "that", "inspo", "theme",
+                       "themes", "looks", "look", "style", "vibes", "vibe", "pics", "pictures", "pinterest",
+                       "moodboard", "build", "create", "make", "start", "new", "what", "how", "could", "should",
+                       "about", "around", "really", "very", "love", "loves", "like", "want", "wants", "event",
+                       "events", "ideas", "decor", "decoration", "decorations"}
+MONTH_WORDS = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+               "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
+               "nov", "dec"}
+EVENT_PHRASE = {"wedding": "wedding", "birthday": "birthday party", "corporate": "corporate event",
+                "conference": "conference event", "other": "party"}
+# Tags that mark a photo as an event scene rather than, say, a single flower close-up.
+EVENT_VOCAB = {
+    "wedding": {"wedding", "bride", "groom", "marriage", "ceremony", "reception", "decoration", "decor", "bouquet",
+                "mandap", "couple", "celebration", "centerpiece", "venue", "arch", "altar", "banquet", "table",
+                "married", "love", "romance", "engagement", "party", "event", "flowers"},
+    "birthday": {"birthday", "party", "cake", "balloons", "celebration", "decoration", "candles", "table"},
+    "corporate": {"event", "conference", "banquet", "gala", "stage", "decoration", "table", "hall"},
+}
+EVENT_VOCAB["conference"] = EVENT_VOCAB["corporate"]
+EVENT_VOCAB["other"] = EVENT_VOCAB["birthday"] | EVENT_VOCAB["corporate"]
+
+QUERY_LLM_SYSTEM = (
+    "Turn an event-inspiration request into an image-library search query. Image libraries match words "
+    "literally, so use 2-5 concrete visual words (culture, setting, decor, flowers, colors) plus the event word, "
+    'e.g. "indian wedding decoration", "rustic barn wedding", "pastel garden wedding flowers". Never include '
+    'dates, budgets, guest counts, city names or words like inspiration/ideas. If the request names its own '
+    "style, setting or decor, use ONLY that; use the event context only when the request is generic "
+    '(e.g. "inspiration for my wedding"). Return JSON: {"query": "..."}'
+)
+
+
+def _vocab_key(event_word: str) -> str:
+    first = event_word.split()[0] if event_word else "wedding"
+    return first if first in EVENT_VOCAB else "other"
+
+
+def event_phrase(brief: EventBrief | None) -> str:
+    return EVENT_PHRASE.get(brief.event_type.value if brief and brief.event_type else "wedding", "wedding")
+
+
+def look_words(text: str, brief: EventBrief | None) -> list[str]:
+    """The words in the request that describe the look (not logistics or filler)."""
+    phrase = event_phrase(brief)
+    location_words = set(_words(brief.location or "")) if brief else set()
+    return [w for w in _words(text) if w not in META_WORDS and w not in MONTH_WORDS
+            and w not in location_words and w not in set(phrase.split()) | EVENT_WORDS]
+
+
+def _stem(w: str) -> str:
+    return w[:-1] if w.endswith("s") and len(w) > 3 else w
+
+
+def keeps_user_words(query: str, own: list[str]) -> bool:
+    """An LLM rewrite must keep at least half of the user's own look words (e.g. 'beach')."""
+    if not own:
+        return True
+    q = {_stem(w) for w in _words(query)}
+    return sum(_stem(w) in q for w in own) * 2 >= len(own)
+
+
 def initial_query(text: str, brief: EventBrief | None) -> str:
-    words = [w for w in _words(text) if w not in FILLER]
-    event_word = brief.event_type.value if brief and brief.event_type else "wedding"
-    if not words and brief:
-        words = _words(" ".join(filter(None, [brief.theme, " ".join(brief.color_palette[:2])])))
-    if not any(w in ("wedding", "reception", "party", "birthday", "gala", "event", "mandap") for w in words):
-        words.append(event_word)
-    return " ".join(dict.fromkeys(words))[:100]
+    """Deterministic request -> query: keep look words, drop logistics, anchor on the event."""
+    phrase = event_phrase(brief)
+    words = look_words(text, brief)
+    if not words and brief:  # generic request ("inspiration for my wedding"): use the brief
+        words += [w for w in _words(brief.theme or "") if w not in META_WORDS]
+    words = list(dict.fromkeys(words))[:3]
+    if not words and brief and brief.color_palette:
+        words = _words(brief.color_palette[0])[:2]
+    return " ".join(words + phrase.split() + (["decoration"] if len(words) < 2 else []))[:100]
 
 
-def query_from_attributes(attrs: VisualAttributes, event_word: str = "wedding", limit: int = 7) -> str:
-    """Compact Pixabay-friendly query from the strongest visual signals."""
-    parts: list[str] = []
-    for group in (attrs.aesthetic[:1], attrs.colors[:2], attrs.flowers[:1], attrs.decor_style[:1],
-                  attrs.architecture[:1], attrs.venue[:1]):
-        parts.extend(group)
-    words = list(dict.fromkeys(_words(" ".join(parts))))[: limit - 1]
-    if event_word not in words:
-        words.append(event_word)
+def llm_query(llm, text: str, brief: EventBrief | None) -> str | None:
+    """ASI:One LLM rewrite of the request into a short literal search query (None if unavailable)."""
+    if llm is None or not getattr(llm, "available", False):
+        return None
+    context = ""
+    if brief:
+        context = (f" Event: {brief.event_type.value if brief.event_type else 'wedding'}; theme: {brief.theme or '-'};"
+                   f" colors: {', '.join(brief.color_palette) or '-'}.")
+    try:
+        q = str(llm.complete_json(QUERY_LLM_SYSTEM, f"Request: {text}.{context}", max_tokens=300).get("query", ""))
+    except Exception:  # noqa: BLE001 - any LLM failure falls back to the deterministic query
+        return None
+    words = _words(q)[:6]  # literal-match libraries do best with short queries
+    if len(words) < 2 or any(w in MONTH_WORDS or w in {"budget", "guests", "inspiration"} for w in words):
+        return None
+    return " ".join(words)[:100]
+
+
+def query_from_attributes(attrs: VisualAttributes, event_word: str = "wedding", limit: int = 5) -> str:
+    """Compact, scene-anchored query: one color + one key element + the event word."""
+    element = (attrs.architecture[:1] or attrs.decor_style[:1] or attrs.flowers[:1] or attrs.venue[:1])
+    color = attrs.colors[:1]
+    style = attrs.aesthetic[:1] if not color else []
+    words = list(dict.fromkeys(_words(" ".join(style + color + element))))[: limit - 1]
+    for w in event_word.split():
+        if w not in words:
+            words.append(w)
     return " ".join(words)[:100]
 
 
@@ -147,7 +230,8 @@ def attributes_from_tags(image: StudioImage) -> VisualAttributes:
 
 class InspirationStudio:
     def __init__(self, repo: Repository, provider: ImageSearchProvider | None, vision: VisionProvider,
-                 agentverse_api_key: str | None = None, provider_error: str | None = None):
+                 agentverse_api_key: str | None = None, provider_error: str | None = None, llm=None):
+        self.llm = llm
         self.repo = repo
         self.provider = provider
         self.vision = vision
@@ -169,8 +253,14 @@ class InspirationStudio:
                 seen.add(r.reference_image.key)
         return seen
 
-    def _fetch_batch(self, query: str, seen: set[str]) -> tuple[list[StudioImage], str, list[str]]:
-        """Search, drop already-seen images, relax the query if nothing new comes back."""
+    @staticmethod
+    def _relevance(img: StudioImage, query_words: set[str], vocab: set[str]) -> int:
+        tag_words = set(_words(" ".join(img.tags)))
+        return 2 * len(tag_words & vocab) + len(tag_words & query_words)
+
+    def _fetch_batch(self, query: str, seen: set[str], event_type: str = "wedding"
+                     ) -> tuple[list[StudioImage], str, list[str]]:
+        """Search, drop already-seen images, prefer event scenes, relax the query if nothing new comes back."""
         provider = self._require_provider()
         words = query.split()
         notes: list[str] = []
@@ -192,12 +282,16 @@ class InspirationStudio:
             words = words[:-2] + words[-1:] if words[-1] in EVENT_WORDS else words[:-1]
         if tried != query:
             notes.append(f"No new results for '{query}'; broadened to '{tried}'.")
-        return fresh[:BATCH_SIZE], tried, notes
+        vocab = EVENT_VOCAB.get(event_type, EVENT_VOCAB["wedding"])
+        qwords = set(tried.split())
+        ranked = sorted(fresh, key=lambda i: self._relevance(i, qwords, vocab), reverse=True)  # stable
+        return ranked[:BATCH_SIZE], tried, notes
 
     def _new_round(self, event_id: str, board: MoodBoard, mode: DiscoveryMode, query: str,
                    reference: StudioImage | None = None, attrs: VisualAttributes | None = None,
-                   variation: str | None = None, notes: list[str] | None = None) -> StudioResult:
-        results, used_query, more_notes = self._fetch_batch(query, self._seen_keys(event_id, board))
+                   variation: str | None = None, notes: list[str] | None = None,
+                   event_type: str = "wedding") -> StudioResult:
+        results, used_query, more_notes = self._fetch_batch(query, self._seen_keys(event_id, board), event_type)
         notes = (notes or []) + more_notes
         if not results:
             raise StudioError(f"No images found for '{query}'. Try different words. Your mood board is unchanged.")
@@ -258,14 +352,19 @@ class InspirationStudio:
     # ------------------------------------------------------------ actions
     def search(self, event_id: str, text: str, brief: EventBrief | None) -> StudioResult:
         board = self.repo.get_mood_board(event_id)
-        return self._new_round(event_id, board, DiscoveryMode.SEARCH, initial_query(text, brief))
+        rewritten = llm_query(self.llm, text, brief)
+        own = list(dict.fromkeys(look_words(text, brief)))[:3]
+        query = rewritten if rewritten and keeps_user_words(rewritten, own) else initial_query(text, brief)
+        etype = brief.event_type.value if brief and brief.event_type else "wedding"
+        return self._new_round(event_id, board, DiscoveryMode.SEARCH, query, event_type=etype)
 
     def more_like_this(self, event_id: str, image_key: str, event_word: str = "wedding") -> StudioResult:
         board = self.repo.get_mood_board(event_id)
         ref = self._find_image(event_id, image_key, board)
         attrs, notes = self._analyze_reference(ref)
         query = query_from_attributes(attrs, event_word)
-        return self._new_round(event_id, board, DiscoveryMode.MORE_LIKE_THIS, query, ref, attrs, notes=notes)
+        return self._new_round(event_id, board, DiscoveryMode.MORE_LIKE_THIS, query, ref, attrs, notes=notes,
+                               event_type=_vocab_key(event_word))
 
     def different_direction(self, event_id: str, image_key: str, event_word: str = "wedding") -> StudioResult:
         board = self.repo.get_mood_board(event_id)
@@ -274,7 +373,7 @@ class InspirationStudio:
         varied, change = vary(attrs, len(board.exploration_history))
         query = query_from_attributes(varied, event_word)
         return self._new_round(event_id, board, DiscoveryMode.DIFFERENT_DIRECTION, query, ref, attrs,
-                               variation=change, notes=notes)
+                               variation=change, notes=notes, event_type=_vocab_key(event_word))
 
     def view(self, event_id: str, image_key: str) -> StudioResult:
         board = self.repo.get_mood_board(event_id)

@@ -96,7 +96,8 @@ def understanding_text(r: UnderstandingResult, is_new: bool) -> str:
         out.append("### I still need\n" + "\n".join(f"- {q}" for q in r.questions))
     else:
         out.append("### Next\n- `plan everything` - discover vendors, check compatibility, budget and tasks\n"
-                   "- or step by step: `inspiration: <describe your style>`, `find vendors`")
+                   "- `find inspiration` - browse photos and build a mood board for this event\n"
+                   "- or step by step: `find vendors`, `budget`")
     return "\n\n".join(out)
 
 
@@ -676,7 +677,7 @@ Describe your event to begin, or paste links to inspiration photos (decor, flowe
 
 Then you can say:
 - `plan everything` - vendors + compatibility + budget + tasks in one pass
-- `find inspiration <style>`: Inspiration Studio (browse photos, More like this, build a mood board)
+- ask for inspiration in your own words (e.g. `show me ideas for an indian wedding`): browse photos, More like this, build a mood board
 - paste a photo link (image or Pinterest/venue page), or `inspiration: <describe the look>`
 - `find vendors` (add `live` or `demo`), `select <vendor>`
 - `check compatibility`, `budget`

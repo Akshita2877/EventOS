@@ -31,6 +31,16 @@ CATEGORY_WORDS = {
     "photography": ["photo", "photographer"],
     "decor": ["decor", "florist", "flower", "floral"],
 }
+# Any natural request for visual inspiration opens the Inspiration Studio...
+STUDIO_REQUEST = re.compile(
+    r"inspiration|\binspo\b|mood ?board|pinterest|"
+    r"\b(ideas?|looks?|themes?|aesthetics?)\b.*\b(wedding|party|event|decor|decoration|reception|birthday|"
+    r"mandap|stage|table|flowers?|floral|venue|theme)|"
+    r"\b(decor|decoration|floral|flower|theme|styling|centerpiece|stage|mandap|table)\s+(ideas?|inspo|looks?)|"
+    r"\b(show|see|find|browse|get)\b.*\b(pictures?|photos?|images?|pics)\b.*\b(of|for)\b")
+# ...except: a typed style description ("inspiration: ..."), the photo-link form, and sample mode.
+STUDIO_EXCLUDE = re.compile(r"inspiration\s*:|add (an )?(inspiration )?(photo|picture|image)|"
+                            r"upload (a )?(photo|picture|image)|sample inspiration|demo inspiration|https?://")
 MENTION = re.compile(r"^\s*@agent1[0-9a-z]{20,}\s*", re.I)
 URL_RE = re.compile(r"https?://\S+", re.I)
 APPROVAL_ID = re.compile(r"\b([A-Fa-f0-9]{4})\b")
@@ -55,7 +65,7 @@ class Reply:
 
 # Suggested next prompts per intent (shown as "Next steps" buttons when cards are on).
 NEXT_STEPS: dict[str, list[str]] = {
-    "brief_complete": ["plan everything", "add inspiration photo", "find vendors demo"],
+    "brief_complete": ["plan everything", "find inspiration", "find vendors demo"],
     "plan": ["load sample quotes", "compare catering quotes", "simulate caterer cancellation"],
     "sample_inspiration": ["find vendors", "plan everything"],
     "inspiration": ["find vendors", "plan everything"],
@@ -147,7 +157,7 @@ class MessageHandler:
         if re.search(r"\b(use|load) (the )?(sample|demo) event\b", low):
             return self._sample_event(sender)
 
-        studio = self._studio_command(low)
+        studio = None if images else self._studio_command(low)  # attached photos take priority
         if studio is not None:
             return await self._studio(sender, event_id, studio[0], text, **studio[1])
 
@@ -319,8 +329,7 @@ class MessageHandler:
             return "finish", {}
         if re.search(r"\b(view|show|see|open|review)\b.*\bmood ?board\b|^mood ?board$", low):
             return "board", {}
-        if re.search(r"inspiration studio|\b(find|show|browse|explore|discover|get)\b.*\binspiration\b|"
-                     r"\bmood ?board ideas\b|\bmore inspiration\b", low) and ":" not in low:
+        if STUDIO_REQUEST.search(low) and not STUDIO_EXCLUDE.search(low):
             return "search", {}
         if m := re.fullmatch(r"\s*(?:add|save|keep)\s+(?:image\s+)?#?(\d)\s*", low):
             return "add", {"index": int(m.group(1))}

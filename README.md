@@ -93,7 +93,7 @@ More detail: [docs/architecture.md](docs/architecture.md).
 
 Pinterest-style visual discovery inside ASI:One (`agents/inspiration_studio.py`, `integrations/image_search.py`).
 
-1. `find inspiration elegant indian garden wedding` returns 5 images in a carousel (from Pixabay, or Openverse when `PIXABAY_API_KEY` is unset; the source is always labeled).
+1. Ask in your own words ("Can you give me some inspiration for my wedding?", "show me mandap decor ideas", "help me build a mood board"). The ASI:One LLM turns the request into a short literal search query, keeping your own style words and using the event brief only for generic requests, with a rule-based fallback. Results tagged as event scenes are ranked above close-ups. You get 5 images in a carousel (from Pixabay, or Openverse when `PIXABAY_API_KEY` is unset; the source is always labeled).
 2. **Open** an image to get a detail card with **Add to mood board**, **More like this**, **Different direction** and **Back to results**.
 3. **More like this** downloads the image temporarily and has the ASI:One vision model describe its colors, flowers, decor, lighting, tables, venue and architecture. That description becomes the next query, and already-seen images are excluded. Repeat as often as you like.
 4. **Different direction** keeps the aesthetic but rotates one dimension per round: decor, venue, palette, then flowers.
@@ -141,7 +141,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 102 tests, offline
+pytest -q                                   # 107 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -247,7 +247,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          102 tests
+tests/          107 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```

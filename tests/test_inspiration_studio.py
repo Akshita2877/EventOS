@@ -152,7 +152,7 @@ async def test_search_returns_five_and_persists(studio_core):
     eid = event(studio_core)
     r = await studio_core.studio_action(eid, "search", text="find inspiration elegant indian garden wedding")
     assert len(r.round.results) == 5 and r.round.round_no == 1
-    assert r.round.query == "elegant indian garden wedding"
+    assert r.round.query == "elegant indian garden wedding"  # logistics and filler words dropped
     assert r.board.selected_images == []  # browsing never auto-saves
     assert studio_core.repo.get_round(eid, 1).query == r.round.query
 
@@ -166,7 +166,7 @@ async def test_add_dedupe_remove(studio_core):
     assert len(again.board.selected_images) == 1 and "Already" in again.message
     await studio_core.studio_action(eid, "add", image=second.key)
     saved = studio_core.repo.get_mood_board(eid).selected_images
-    assert [i.key for i in saved] == [first.key, second.key] and saved[0].discovery_query == "garden wedding"
+    assert [i.key for i in saved] == [first.key, second.key] and saved[0].discovery_query == "garden wedding decoration"
     await studio_core.studio_action(eid, "remove", image=first.key)
     assert [i.key for i in studio_core.repo.get_mood_board(eid).selected_images] == [second.key]
 
@@ -182,7 +182,7 @@ async def test_more_like_this_uses_vision_and_keeps_board(studio_core):
     assert images_sent[0].startswith("data:image/") and "similar photos" in system  # image really analyzed
     assert r2.round.mode.value == "more_like_this" and r2.round.reference_image.key == pick.key
     assert r2.round.reference_attributes.source == "vision"
-    assert r2.round.query == "elegant blush pink ivory peonies floral wedding"
+    assert r2.round.query == "blush pink mandap wedding"  # one color + key element + event, short & literal
     assert not {i.key for i in r2.round.results} & {i.key for i in r1.round.results}  # no repeats
     assert len(r2.board.selected_images) == 1  # selections untouched
     # repeatable
@@ -339,3 +339,70 @@ async def test_card_flow_end_to_end(studio_core):
              "FormCardPayload": "form", "ReviewCardPayload": "review"}
     for card in r.cards:
         validate_card_payload(kinds[type(card).__name__], card.model_dump(exclude_none=True))
+
+
+def test_request_to_query_drops_logistics_and_uses_brief():
+    from eventos.agents.inspiration_studio import initial_query
+    from eventos.models.event import EventBrief, EventType
+
+    brief = EventBrief(event_type=EventType.WEDDING, location="San Jose, California", theme="romantic garden")
+    assert initial_query("Can you give me some inspiration for my wedding?", brief) == "romantic garden wedding"
+    assert initial_query("ideas for an indian wedding in San Jose in October for 200 guests", brief) == \
+        "indian wedding decoration"
+    assert initial_query("inspo for my party", EventBrief(event_type=EventType.BIRTHDAY)) == \
+        "birthday party decoration"
+
+
+def test_llm_query_used_and_validated():
+    from eventos.agents.inspiration_studio import llm_query
+
+    class LLM:
+        available = True
+
+        def __init__(self, q):
+            self.q = q
+
+        def complete_json(self, system, user, max_tokens=60):
+            return {"query": self.q}
+
+    assert llm_query(LLM("indian wedding marigold decoration"), "x", None) == "indian wedding marigold decoration"
+    assert llm_query(LLM("wedding in october budget 60000"), "x", None) is None  # logistics rejected
+    assert llm_query(LLM("x"), "x", None) is None  # too short
+
+
+def test_results_ranked_by_event_relevance(db_url):
+    from eventos.models.inspiration_studio import StudioImage
+
+    class Mixed(FakeImages):
+        def search(self, query, page=1, per_page=15):
+            close_up = [StudioImage(image_id=f"f{n}", provider="pixabay", preview_url="u", source_url="s",
+                                    tags=["marigold", "macro", "dew"]) for n in range(5)]
+            scenes = [StudioImage(image_id=f"w{n}", provider="pixabay", preview_url="u", source_url="s",
+                                  tags=["wedding", "decoration", "marigold"]) for n in range(3)]
+            return (close_up + scenes) if page == 1 else []
+
+    core = build_core(db_url, image_provider=Mixed(), vision=FakeVision())
+    eid = event(core)
+    import asyncio
+
+    r = asyncio.run(core.studio_action(eid, "search", text="marigold wedding"))
+    assert [i.image_id for i in r.round.results[:3]] == ["w0", "w1", "w2"]  # event scenes first
+
+
+async def test_natural_requests_open_the_studio(studio_core):
+    h = MessageHandler(studio_core)
+    await h.handle(SENDER, "use sample event")
+    for phrase in ["Can you give me some inspiration for my wedding?", "show me decor ideas",
+                   "help me build a mood board", "show me pictures of wedding mandaps"]:
+        r = await h.handle(SENDER, phrase)
+        assert "Inspiration Studio · round" in r.text, phrase
+    r = await h.handle(SENDER, "inspiration: soft pink peonies and candles")
+    assert "Inspiration profile" in r.text  # typed description keeps the text-analysis path
+
+
+def test_llm_rewrite_must_keep_users_own_style():
+    from eventos.agents.inspiration_studio import keeps_user_words
+
+    assert not keeps_user_words("indian garden wedding decoration blush pink", ["beach"])  # dropped "beach"
+    assert keeps_user_words("marigold mandap wedding decoration", ["mandap", "marigolds"])  # plural ok
+    assert keeps_user_words("blush pink gold indian garden wedding", [])  # generic request: anything goes

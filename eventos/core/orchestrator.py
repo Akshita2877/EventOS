@@ -159,7 +159,7 @@ class EventOSCore:
         self.coordination = CoordinationAgent()
         self.contingency = ContingencyAgent(self.compat, self.budget, self.coordination)
         self.studio = InspirationStudio(repo, image_provider, vision, settings.agentverse_api_key,
-                                        image_provider_error)
+                                        image_provider_error, llm=llm)
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None, **overrides) -> EventOSCore:
@@ -280,7 +280,8 @@ class EventOSCore:
         """Run one Inspiration Studio action (search / more / direction / view / add / remove / round / board)."""
         self._ctx(event_id)
         brief = self.repo.get_event(event_id)
-        event_word = brief.event_type.value if brief.event_type else "wedding"
+        event_word = {"birthday": "birthday party", "corporate": "corporate event", "conference": "conference event",
+                      "other": "party"}.get(brief.event_type.value if brief.event_type else "wedding", "wedding")
         fns = {
             "search": lambda: self.studio.search(event_id, kw.get("text", ""), brief),
             "more": lambda: self.studio.more_like_this(event_id, kw["image"], event_word),
