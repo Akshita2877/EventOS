@@ -158,6 +158,8 @@ class VendorDiscoveryAgent:
             source=DataSource.GOOGLE_PLACES,
             external_id=c.external_id,
             source_url=c.source_url,
+            image_url=c.image_url,
+            image_attribution=c.photo_attribution,
             price_estimate=est,
             price_basis=PriceBasis.ESTIMATED,
             price_note=f"EventOS estimate from category benchmark (Google price level: {level}); not a vendor price",

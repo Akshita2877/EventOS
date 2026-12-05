@@ -75,3 +75,40 @@ async def test_provider_error_type():
 async def test_discovery_requires_location():
     with pytest.raises(ValueError):
         await VendorDiscoveryAgent(DemoVendorProvider()).discover(EventBrief(guest_count=10))
+
+
+async def test_google_photos_resolved_without_exposing_key():
+    def handler(request: httpx.Request):
+        if request.url.path.endswith(":searchText"):
+            assert "places.photos" in request.headers["X-Goog-FieldMask"]
+            return httpx.Response(200, json={"places": [{
+                "id": "p1", "displayName": {"text": "Real Venue"}, "businessStatus": "OPERATIONAL",
+                "photos": [{"name": "places/p1/photos/ref1",
+                            "authorAttributions": [{"displayName": "Jane Doe"}]}]}]})
+        assert request.url.path == "/v1/places/p1/photos/ref1/media"
+        assert request.url.params["skipHttpRedirect"] == "true"
+        assert "key" not in request.url.params  # key travels in a header, never the URL
+        return httpx.Response(200, json={"photoUri": "https://lh3.googleusercontent.com/abc"})
+
+    places = GooglePlacesProvider("k", transport=httpx.MockTransport(handler))
+    res = await VendorDiscoveryAgent(DemoVendorProvider(), places, "google").discover(BRIEF, categories=("venue",))
+    v = res.vendors["venue"][0]
+    assert v.image_url == "https://lh3.googleusercontent.com/abc"
+    assert v.image_attribution == "Jane Doe"
+
+
+async def test_photo_failure_does_not_fail_search():
+    def handler(request: httpx.Request):
+        if request.url.path.endswith(":searchText"):
+            return httpx.Response(200, json={"places": [{
+                "id": "p1", "displayName": {"text": "Real Venue"}, "photos": [{"name": "places/p1/photos/x"}]}]})
+        return httpx.Response(403, json={"error": "photos not allowed"})
+
+    places = GooglePlacesProvider("k", transport=httpx.MockTransport(handler))
+    res = await VendorDiscoveryAgent(DemoVendorProvider(), places, "google").discover(BRIEF, categories=("venue",))
+    assert res.vendors["venue"][0].image_url is None and res.degraded_reason is None
+
+
+async def test_demo_vendors_never_get_images():
+    res = await VendorDiscoveryAgent(DemoVendorProvider(), None, "demo").discover(BRIEF)
+    assert all(v.image_url is None for vs in res.vendors.values() for v in vs)

@@ -8,6 +8,7 @@ Providers return raw ``VendorCandidate`` objects; ranking/filtering lives in the
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from abc import ABC, abstractmethod
@@ -36,6 +37,7 @@ PLACES_FIELD_MASK = ",".join(
         "places.googleMapsUri",
         "places.businessStatus",
         "places.types",
+        "places.photos",
     ]
 )
 
@@ -69,6 +71,9 @@ class VendorCandidate:
     source_url: str | None = None
     price_level: str | None = None
     business_status: str | None = None
+    photo_name: str | None = None  # Places photo resource name
+    photo_attribution: str | None = None  # required by Google when the photo is shown
+    image_url: str | None = None  # resolved, key-free photo URL
     published_price: float | None = None
     simulated_price: float | None = None
     simulated_price_per_guest: float | None = None
@@ -136,9 +141,45 @@ class GooglePlacesProvider(DiscoveryProvider):
                     price_level=p.get("priceLevel"),
                     business_status=p.get("businessStatus"),
                     tags=list(p.get("types") or []),
+                    **self._photo_fields(p),
                 )
             )
-        return [c for c in out if c.external_id]
+        out = [c for c in out if c.external_id]
+        await self._resolve_photos(out)
+        return out
+
+    @staticmethod
+    def _photo_fields(place: dict) -> dict:
+        photos = place.get("photos") or []
+        if not photos:
+            return {}
+        first = photos[0]
+        authors = [a.get("displayName") for a in first.get("authorAttributions", []) if a.get("displayName")]
+        return {"photo_name": first.get("name"), "photo_attribution": ", ".join(authors) or None}
+
+    async def _resolve_photos(self, cands: list[VendorCandidate]) -> None:
+        """Turn photo resource names into key-free URLs (skipHttpRedirect returns photoUri).
+
+        Never puts the API key in a URL that leaves this process. Photo failures never fail the search.
+        """
+        todo = [c for c in cands if c.photo_name]
+        if not todo:
+            return
+        async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
+            async def one(c: VendorCandidate) -> None:
+                try:
+                    r = await client.get(
+                        f"https://places.googleapis.com/v1/{c.photo_name}/media",
+                        params={"maxWidthPx": 480, "skipHttpRedirect": "true"},
+                        headers={"X-Goog-Api-Key": self._api_key},
+                    )
+                    uri = r.json().get("photoUri") if r.status_code == 200 else None
+                    if uri and self._api_key not in uri:
+                        c.image_url = uri
+                except (httpx.HTTPError, ValueError) as exc:
+                    log.info("photo lookup failed for %s: %s", c.name, exc)
+
+            await asyncio.gather(*(one(c) for c in todo))
 
 
 class DemoVendorProvider(DiscoveryProvider):

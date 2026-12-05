@@ -98,6 +98,8 @@ class Vendor(BaseModel):
     tags: list[str] = Field(default_factory=list)
     relevance_score: float = 0.0
     ranking_reasons: list[str] = Field(default_factory=list)
+    image_url: str | None = None  # Google Places photo (live vendors only; never for demo data)
+    image_attribution: str | None = None
     shortlisted: bool = True
     excluded_reason: str | None = None
 

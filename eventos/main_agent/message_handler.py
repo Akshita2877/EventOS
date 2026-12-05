@@ -225,11 +225,13 @@ class MessageHandler:
             return await self._understand(sender, text, event_id)
         if intent == "plan":
             p = await c.plan(event_id, _source_override(low))
-            body = "\n\n---\n\n".join([F.discovery_text(p.discovery), F.compatibility_text(p.compatibility),
-                                       F.budget_text(p.budget), F.tasks_text(p.tasks)])
+            compact = self.enable_cards
+            body = "\n\n---\n\n".join([
+                F.discovery_text(p.discovery, compact=compact), F.compatibility_text(p.compatibility),
+                F.budget_text(p.budget), F.tasks_summary(p.tasks) if compact else F.tasks_text(p.tasks)])
             head = ("# Full plan\n_EventOS Core ran: vendor discovery (4 categories in parallel) -> compatibility -> "
                     "budget + task coordination (in parallel), all on the shared event record._")
-            return Reply(head + "\n\n" + body, [x for x in (F.vendor_carousel(p.discovery), F.budget_card(p.budget)) if x])
+            return Reply(head + "\n\n" + body, F.vendor_carousels(p.discovery))
         if intent == "sample_inspiration":
             return Reply(F.inspiration_text(await c.analyze_inspiration(event_id, sample=True)))
         if intent == "inspiration":
@@ -238,8 +240,7 @@ class MessageHandler:
         if intent == "discover":
             cats = (cat,) if cat and re.search(r"only|just", low) else None
             o = await c.discover_vendors(event_id, _source_override(low), cats or ("venue", "catering", "photography", "decor"))
-            card = F.vendor_carousel(o)
-            return Reply(F.discovery_text(o), [card] if card else [])
+            return Reply(F.discovery_text(o, compact=self.enable_cards), F.vendor_carousels(o))
         if intent == "compatibility":
             return Reply(F.compatibility_text(await c.evaluate_compatibility(event_id)))
         if intent == "budget":
@@ -334,6 +335,11 @@ class MessageHandler:
             return await self._route(sender, F.form_to_text(sel), event_id, {}, [])
         if event_id is None:
             return Reply("No active event. Describe your event first.")
+        if action == "select" and sel.get("vendor_id"):
+            v = await self.core.select_vendor(event_id, str(sel["vendor_id"]))
+            return Reply(f"Selected **{v.name}** for {v.category.value} [{v.provenance_label()}]. "
+                         f"This is a planning selection, not a booking.",
+                         suggestions=NEXT_STEPS["select"])
         if action in ("approve", "reject") and sel.get("approval_id"):
             d = await self.core.decide(event_id, str(sel["approval_id"]), action == "approve")
             return Reply(F.decision_text(d), suggestions=NEXT_STEPS["decision"])

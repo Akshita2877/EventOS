@@ -154,3 +154,26 @@ def test_card_click_sent_as_json_text():
     msg = ChatMessage(content=[TextContent(type="text", text='{"action": "say", "text": "budget"}')])
     text, sel, _ = parse_incoming(msg)
     assert text == "" and sel == {"action": "say", "text": "budget"}
+
+
+async def test_vendor_carousels_select_and_compact_text(core):
+    from uagents_core.contrib.protocols.chat.cards import CarouselCardPayload
+
+    h = MessageHandler(core, enable_cards=True)
+    await h.handle(SENDER, "use sample event")
+    r = await h.handle(SENDER, "find vendors")
+    carousels = [c for c in r.cards if isinstance(c, CarouselCardPayload)]
+    assert [c.title for c in carousels] == ["Venue", "Catering", "Photography", "Decor & florals"]
+    assert len(r.text.splitlines()) < 15 and "Excluded: Valley Feast" in r.text
+
+    # Tap "Select" on a non-selected venue.
+    item = next(i for i in carousels[0].items if i.primary_cta.label == "Select")
+    r = await h.handle(SENDER, "", selection=item.primary_cta.selection)
+    assert r.text.startswith(f"Selected **{item.title}**")
+    eid = core.repo.get_session_event(SENDER)
+    assert core.repo.get_selections(eid)["venue"] == item.id
+
+    # Full plan stays short when cards carry the vendor list.
+    r = await h.handle(SENDER, "plan everything")
+    assert "Say `show tasks` for the list." in r.text
+    assert len(r.text.splitlines()) < 60

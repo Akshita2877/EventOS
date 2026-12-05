@@ -10,6 +10,7 @@ from decimal import Decimal
 from uagents_core.contrib.protocols.chat.cards import (
     ButtonAction,
     ButtonNode,
+    CarouselBadge,
     CarouselCardPayload,
     CarouselItem,
     CtaAction,
@@ -208,7 +209,7 @@ def _vendor_line(v: Vendor, selected: bool, skipped: str | None = None) -> str:
     return f"- {line}"
 
 
-def discovery_text(o: DiscoveryOutcome, limit: int = 4) -> str:
+def _discovery_full_text(o: DiscoveryOutcome, limit: int = 4) -> str:
     r = o.result
     out = ["## Vendor shortlist"]
     sources = set(r.source_used.values())
@@ -232,14 +233,87 @@ def discovery_text(o: DiscoveryOutcome, limit: int = 4) -> str:
     return "\n".join(out)
 
 
-def vendor_carousel(o: DiscoveryOutcome) -> CarouselCardPayload | None:
-    items = []
-    for cat, v in o.selections.items():
-        items.append(CarouselItem(
-            id=v.vendor_id, title=v.name, subtitle=_title(cat),
-            secondary_text=f"{usd(v.price_estimate)} [{v.price_basis.value}] - {v.provenance_label()}",
-            primary_cta=CtaAction(label="Check compatibility", selection={"action": "compatibility"})))
-    return CarouselCardPayload(title="Proposed vendors", items=items) if items else None
+def _source_line(o: DiscoveryOutcome) -> str:
+    sources = set(o.result.source_used.values())
+    if sources == {"demo"}:
+        return "_Source: DEMO DATA (fictional businesses, simulated prices/policies)._"
+    if "demo" in sources:
+        return "_Source: mixed (LIVE Google Places + DEMO data)._"
+    return "_Source: LIVE Google Places. Prices are EventOS estimates; availability unverified._"
+
+
+def discovery_text(o: DiscoveryOutcome, compact: bool = False) -> str:
+    """Full vendor list, or (when cards show the list) a short summary to limit scrolling."""
+    if not compact:
+        return _discovery_full_text(o)
+    r = o.result
+    out = ["## Vendor shortlist", _source_line(o)]
+    for cat, vendors in r.vendors.items():
+        sel = o.selections.get(cat)
+        options = sum(1 for v in vendors if not v.excluded_reason)
+        pick = f"**{sel.name}**" if sel else "none"
+        out.append(f"- {_title(cat)}: {pick} · {options} option{'s' * (options != 1)}")
+    excluded = [v for vs in r.vendors.values() for v in vs if v.excluded_reason]
+    if excluded:
+        out.append("Excluded: " + "; ".join(f"{v.name} ({v.excluded_reason})" for v in excluded))
+    skipped = [(v, o.skipped[v.vendor_id]) for vs in r.vendors.values() for v in vs if v.vendor_id in o.skipped]
+    if skipped:
+        out.append("Not picked: " + "; ".join(f"{v.name} ({why.split('.')[0]})" for v, why in skipped))
+    for n in r.notes:
+        out.append(f"_Note: {n}_")
+    out.append("Browse the cards and tap **Select** to change a vendor.")
+    return "\n".join(out)
+
+
+def vendor_carousels(o: DiscoveryOutcome, limit: int = 6) -> list[CarouselCardPayload]:
+    """One carousel per category. Images only for live Google vendors (with Google attribution)."""
+    cards = []
+    for cat, vendors in o.result.vendors.items():
+        sel = o.selections.get(cat)
+        items = []
+        for v in [v for v in vendors if not v.excluded_reason][:limit]:
+            selected = sel is not None and sel.vendor_id == v.vendor_id
+            badges = []
+            if selected:
+                badges.append(CarouselBadge(label="Selected", variant="success"))
+            if v.rating is not None:
+                badges.append(CarouselBadge(label=f"{v.rating}★ ({v.rating_count or 0})", variant="info"))
+            badges.append(CarouselBadge(label="LIVE" if v.source.value == "google_places" else "DEMO",
+                                        variant="info" if v.source.value == "google_places" else "warning"))
+            details = []
+            if v.vendor_id in o.skipped:
+                details.append("Conflict: " + o.skipped[v.vendor_id].split(".")[0])
+            elif v.ranking_reasons:
+                details.append(", ".join(v.ranking_reasons[:2]))
+            if v.image_url and v.image_attribution:
+                details.append(f"Photo: {v.image_attribution} / Google")
+            items.append(CarouselItem(
+                id=v.vendor_id,
+                image=v.image_url,
+                title=v.name,
+                subtitle=f"{usd(v.price_estimate)} · {v.price_basis.value}" if v.price_estimate is not None else None,
+                badges=badges,
+                secondary_text=" · ".join(details) or None,
+                primary_cta=CtaAction(label="Selected" if selected else "Select",
+                                      selection={"action": "select", "vendor_id": v.vendor_id},
+                                      primary=not selected),
+            ))
+        if items:
+            cards.append(CarouselCardPayload(title=_title(cat), subtitle=f"{len(items)} options", items=items))
+    return cards
+
+
+def tasks_summary(r: CoordinationReport) -> str:
+    """One-line task overview used inside the full plan (the table lives under `show tasks`)."""
+    upcoming = len(r.upcoming)
+    parts = [f"**{len(r.tasks)} tasks** created with deadlines"]
+    if r.overdue:
+        parts.append(f"{len(r.overdue)} overdue")
+    if upcoming:
+        parts.append(f"{upcoming} due within 30 days")
+    if r.conflicts:
+        parts.append(f"{len(r.conflicts)} scheduling conflicts")
+    return "## Tasks\n" + ", ".join(parts) + ". Say `show tasks` for the list."
 
 
 # ------------------------------------------------------------- compatibility

@@ -126,7 +126,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 74 tests, offline
+pytest -q                                   # 78 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -152,14 +152,16 @@ python -m eventos.main_agent.agent          # start the EventOS Planner (Agentve
 
 **Starter prompts:** when the agent connects its mailbox with `AGENTVERSE_API_KEY`, it publishes 4 example prompts in the Agentverse profile's `starter_prompts` field. [AGENT_README.md](AGENT_README.md) also lists the demo prompts as copyable code blocks.
 
-**Interactive Cards** (`uagents-core` 0.4.12, `chat.cards`): set `EVENTOS_ENABLE_CARDS=true` to attach cards to replies. Every reply is also complete as text.
+**Interactive Cards** (`uagents-core` 0.4.12, `chat.cards`): set `EVENTOS_ENABLE_CARDS=true` to attach cards to replies. With cards on, long lists move into cards and the text becomes a summary.
+
+**Vendor photos:** live Google vendors show their first Google Places photo with the photographer's attribution. The photo URL is fetched with `skipHttpRedirect=true`, so the API key never appears in a URL. This needs a key with Places photo access; the Google Maps demo key returns no photos, so cards show without images. Demo vendors never get images.
 
 | Card | When | Click sends |
 |---|---|---|
 | Form, "Plan a new event" / "A few more details" | New chat, or a brief with missing fields (asks only those) | `{"action": "create_event", ...fields}` |
 | Custom, "Next steps" buttons | After most replies (2–4 suggested prompts) | `{"action": "say", "text": "<prompt>"}`, handled as if typed |
 | Detail: event brief, budget | Brief created; budget shown | `plan` / `negotiate <category>` |
-| Carousel: proposed vendors | After discovery | `compatibility` |
+| Carousel per category (venue, catering, photography, decor) | After discovery / full plan; the text reply shrinks to a short summary | `{"action": "select", "vendor_id": ...}` |
 | Review: Approve / Reject | Booking, negotiation, replacement approvals | `approve` / `reject` + approval id |
 
 Clicks arriving as `MetadataContent` card responses, or as JSON inside `TextContent`, are both handled. Whether ASI:One renders each card kind still has to be checked in the live chat.
@@ -228,7 +230,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          74 tests
+tests/          78 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```
