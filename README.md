@@ -126,7 +126,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_
 Run all commands from the project root.
 
 ```bash
-pytest -q                                   # 69 tests, offline
+pytest -q                                   # 74 tests, offline
 python demo/run_demo.py                     # 12-step demo, offline and deterministic
 python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
 python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
@@ -150,7 +150,19 @@ python -m eventos.main_agent.agent          # start the EventOS Planner (Agentve
 4. **Chat:** in the inspector or on the Agentverse agent page, click **Chat with Agent**. This opens chat.asi1.ai with EventOS selected. To test discovery, ask ASI:One for "an agent that can plan a wedding and check vendor compatibility".
 5. Keep the process running while you chat. Messages queue in the mailbox while it is offline.
 
-**Interactive Cards:** `uagents-core` 0.4.12 ships card schemas (`chat.cards`). EventOS can attach cards for the brief, vendors, budget and approvals in `MetadataContent`, and accepts card clicks. They are **off by default** (`EVENTOS_ENABLE_CARDS=false`) because we have not yet confirmed that ASI:One renders them. Every reply is complete as text either way.
+**Starter prompts:** when the agent connects its mailbox with `AGENTVERSE_API_KEY`, it publishes 4 example prompts in the Agentverse profile's `starter_prompts` field. [AGENT_README.md](AGENT_README.md) also lists the demo prompts as copyable code blocks.
+
+**Interactive Cards** (`uagents-core` 0.4.12, `chat.cards`): set `EVENTOS_ENABLE_CARDS=true` to attach cards to replies. Every reply is also complete as text.
+
+| Card | When | Click sends |
+|---|---|---|
+| Form, "Plan a new event" / "A few more details" | New chat, or a brief with missing fields (asks only those) | `{"action": "create_event", ...fields}` |
+| Custom, "Next steps" buttons | After most replies (2–4 suggested prompts) | `{"action": "say", "text": "<prompt>"}`, handled as if typed |
+| Detail: event brief, budget | Brief created; budget shown | `plan` / `negotiate <category>` |
+| Carousel: proposed vendors | After discovery | `compatibility` |
+| Review: Approve / Reject | Booking, negotiation, replacement approvals | `approve` / `reject` + approval id |
+
+Clicks arriving as `MetadataContent` card responses, or as JSON inside `TextContent`, are both handled. Whether ASI:One renders each card kind still has to be checked in the live chat.
 
 ## Demo walkthrough
 
@@ -216,7 +228,7 @@ eventos/
 demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
                 demo_scenario.md, run_demo.py
 scripts/        local_chat_test.py
-tests/          69 tests
+tests/          74 tests
 docs/           architecture.md
 AGENT_README.md Agentverse profile README
 ```

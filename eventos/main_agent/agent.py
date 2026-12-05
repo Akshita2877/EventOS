@@ -9,6 +9,7 @@ Protocol(spec=chat_protocol_spec), include(..., publish_manifest=True).
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from uuid import uuid4
@@ -24,7 +25,10 @@ from uagents_core.contrib.protocols.chat import (
     TextContent,
     chat_protocol_spec,
 )
-from uagents_core.contrib.protocols.chat.cards import create_card_content, extract_card_response
+from uagents_core.contrib.protocols.chat.cards import (
+    create_card_content,
+    extract_card_response,
+)
 
 from eventos.config import PROJECT_ROOT, get_settings
 from eventos.core.orchestrator import EventOSCore
@@ -41,6 +45,31 @@ DESCRIPTION = (
 )
 
 
+# Shown on the Agentverse profile as example prompts (AgentProfile.starter_prompts).
+STARTER_PROMPTS = [
+    "I want to plan a romantic garden wedding in San Jose for 150 guests with a budget of $35,000.",
+    "use sample event",
+    "plan everything",
+    "simulate caterer cancellation",
+]
+
+
+def _json_selection(text: str) -> dict | None:
+    """Some clients send a card click as JSON inside TextContent (backwards compatibility)."""
+    t = text.strip()
+    if not (t.startswith("{") and t.endswith("}")):
+        return None
+    try:
+        data = json.loads(t)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and "action" in data:
+        return data
+    if isinstance(data, dict) and isinstance(data.get("selection"), dict):
+        return data["selection"]
+    return None
+
+
 def parse_incoming(msg: ChatMessage) -> tuple[str, dict | None, list[str]]:
     """Extract (text, card selection, image urls) from a ChatMessage."""
     text_parts: list[str] = []
@@ -48,7 +77,11 @@ def parse_incoming(msg: ChatMessage) -> tuple[str, dict | None, list[str]]:
     images: list[str] = []
     for item in msg.content:
         if isinstance(item, TextContent):
-            text_parts.append(item.text)
+            as_selection = _json_selection(item.text)
+            if as_selection is not None:
+                selection = as_selection
+            else:
+                text_parts.append(item.text)
         elif isinstance(item, MetadataContent):
             resp = extract_card_response(item)
             if resp and resp.selection:
@@ -149,7 +182,7 @@ async def connect_mailbox(agent: Agent, api_key: str, ctx: Context) -> None:
             name=agent.name,
             handle=None,
             url=None,
-            profile=agent._build_registration_profile(),
+            profile=agent._build_registration_profile().model_copy(update={"starter_prompts": STARTER_PROMPTS}),
             endpoints=agent._endpoints,
             protocols=list(agent.protocols.keys()),
             metadata=agent.metadata,

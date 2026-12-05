@@ -47,6 +47,29 @@ class Reply:
     text: str
     cards: list[Any] = field(default_factory=list)
     event_id: str | None = None
+    suggestions: list[str] = field(default_factory=list)  # rendered as clickable buttons
+
+
+# Suggested next prompts per intent (shown as "Next steps" buttons when cards are on).
+NEXT_STEPS: dict[str, list[str]] = {
+    "brief_complete": ["plan everything", "sample inspiration", "find vendors demo"],
+    "plan": ["load sample quotes", "compare catering quotes", "simulate caterer cancellation"],
+    "sample_inspiration": ["find vendors", "plan everything"],
+    "inspiration": ["find vendors", "plan everything"],
+    "discover": ["check compatibility", "budget"],
+    "compatibility": ["budget", "load sample quotes"],
+    "budget": ["load sample quotes", "compare catering quotes", "negotiate catering"],
+    "load_quotes": ["compare catering quotes", "budget"],
+    "add_quote": ["compare catering quotes", "budget"],
+    "quotes": ["negotiate catering", "book catering", "budget"],
+    "select": ["check compatibility", "budget"],
+    "tasks": ["simulate caterer cancellation", "status"],
+    "task_done": ["show tasks", "status"],
+    "decision": ["show tasks", "budget", "status"],
+    "status": ["plan everything", "show tasks", "history"],
+    "history": ["status"],
+    "help": ["use sample event", "plan everything", "status"],
+}
 
 
 def find_category(text: str, default: str | None = None) -> str | None:
@@ -88,7 +111,10 @@ class MessageHandler:
         except Exception as exc:  # last-resort guard: never crash the agent
             log.exception("unhandled error")
             reply = Reply(f"Sorry, something went wrong ({type(exc).__name__}). Nothing was committed.")
-        if not self.enable_cards:
+        if self.enable_cards:
+            if reply.suggestions:
+                reply.cards.append(F.next_steps_card(reply.suggestions))
+        else:
             reply.cards = []
         reply.event_id = reply.event_id or self.core.repo.get_session_event(sender)
         return reply
@@ -114,7 +140,8 @@ class MessageHandler:
         if event_id is None:
             if has_event_details(text):
                 return await self._understand(sender, text, None)
-            return Reply("Welcome to EventOS! " + F.HELP_TEXT)
+            return Reply("Welcome to EventOS! " + F.HELP_TEXT, [F.event_form_card()],
+                         suggestions=NEXT_STEPS["help"][:1])
 
         brief = self.core.repo.get_event(event_id)
 
@@ -186,6 +213,13 @@ class MessageHandler:
         return intent, cat
 
     async def _dispatch(self, sender, event_id, intent, cat, text, low) -> Reply:
+        reply = await self._dispatch_intent(sender, event_id, intent, cat, text, low)
+        # Approval replies already carry Approve / Reject buttons.
+        if not reply.suggestions and intent not in ("negotiate", "book"):
+            reply.suggestions = list(NEXT_STEPS.get(intent, []))
+        return reply
+
+    async def _dispatch_intent(self, sender, event_id, intent, cat, text, low) -> Reply:
         c = self.core
         if intent == "create_or_update_event":
             return await self._understand(sender, text, event_id)
@@ -262,7 +296,9 @@ class MessageHandler:
     async def _understand(self, sender: str, text: str, event_id: str | None) -> Reply:
         r = await self.core.understand(text, event_id)
         self.core.repo.set_session_event(sender, r.brief.event_id)
-        return Reply(F.understanding_text(r, is_new=event_id is None), [F.brief_card(r.brief)], r.brief.event_id)
+        cards = [F.brief_card(r.brief)] if not r.missing_fields else [F.event_form_card(r.brief)]
+        return Reply(F.understanding_text(r, is_new=event_id is None), cards, r.brief.event_id,
+                     suggestions=[] if r.missing_fields else NEXT_STEPS["brief_complete"])
 
     def _sample_event(self, sender: str) -> Reply:
         with open(DEMO_DIR / "sample_event.json", encoding="utf-8") as f:
@@ -271,7 +307,7 @@ class MessageHandler:
         brief = self.core.create_event_from_dict(data)
         self.core.repo.set_session_event(sender, brief.event_id)
         return Reply("## Sample event loaded (demo)\n" + F.brief_text(brief) + "\n\nNext: `plan everything`",
-                     [F.brief_card(brief)], brief.event_id)
+                     [F.brief_card(brief)], brief.event_id, suggestions=NEXT_STEPS["brief_complete"])
 
     async def _decide(self, event_id: str, low: str) -> Reply:
         approve = bool(re.search(r"\b(approve|approved)\b", low))
@@ -287,15 +323,20 @@ class MessageHandler:
             raise UserInputError("Several approvals are pending - please include the id:\n"
                                  + "\n".join(f"- `{a.approval_id}` {a.summary}" for a in pending))
         d = await self.core.decide(event_id, approval_id, approve)
-        return Reply(F.decision_text(d))
+        return Reply(F.decision_text(d), suggestions=NEXT_STEPS["decision"])
 
     async def _card_action(self, sender: str, event_id: str | None, sel: dict) -> Reply:
+        action = sel.get("action")
+        if action == "say" and sel.get("text"):
+            # A "Next steps" button: behave exactly as if the user typed the prompt.
+            return await self._route(sender, str(sel["text"]), event_id, {}, [])
+        if action == "create_event":
+            return await self._route(sender, F.form_to_text(sel), event_id, {}, [])
         if event_id is None:
             return Reply("No active event. Describe your event first.")
-        action = sel.get("action")
         if action in ("approve", "reject") and sel.get("approval_id"):
             d = await self.core.decide(event_id, str(sel["approval_id"]), action == "approve")
-            return Reply(F.decision_text(d))
+            return Reply(F.decision_text(d), suggestions=NEXT_STEPS["decision"])
         mapping = {"plan": "plan", "compatibility": "compatibility", "budget": "budget",
                    "negotiate": "negotiate", "discover": "discover"}
         if action in mapping:

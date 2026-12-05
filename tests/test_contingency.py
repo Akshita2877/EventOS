@@ -1,7 +1,11 @@
 from datetime import date
 
 from eventos.models.approval import ApprovalStatus
-from eventos.models.booking import BookingStatus, CancellationStatus, CompatibilityStatus
+from eventos.models.booking import (
+    BookingStatus,
+    CancellationStatus,
+    CompatibilityStatus,
+)
 from eventos.models.quotation import QuoteStatus
 
 from .conftest import build_core

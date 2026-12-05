@@ -8,13 +8,21 @@ from __future__ import annotations
 from decimal import Decimal
 
 from uagents_core.contrib.protocols.chat.cards import (
+    ButtonAction,
+    ButtonNode,
     CarouselCardPayload,
     CarouselItem,
     CtaAction,
+    CustomCardPayload,
     DetailCardPayload,
     DetailSummaryRow,
+    FormCardPayload,
+    FormField,
+    FormFieldOption,
+    GroupNode,
     ReviewCardPayload,
     ReviewSummaryRow,
+    SectionNode,
 )
 
 from eventos.agents.budget import BudgetReport
@@ -102,6 +110,60 @@ def brief_card(b: EventBrief) -> DetailCardPayload:
         )],
         ctas=[CtaAction(label="Plan everything", selection={"action": "plan"}, primary=True)],
     )
+
+
+def next_steps_card(prompts: list[str]) -> CustomCardPayload:
+    """Clickable suggested prompts: each button sends the prompt as if the user typed it."""
+    buttons = [ButtonNode(type="button", label=p, primary=(i == 0),
+                          action=ButtonAction(selection={"action": "say", "text": p}))
+               for i, p in enumerate(prompts[:4])]
+    return CustomCardPayload(root=SectionNode(
+        type="section", title="Next steps",
+        children=[GroupNode(type="group", direction="row", gap=8, children=buttons)]))
+
+
+EVENT_FORM_FIELDS = {
+    "event_type": FormField(name="event_type", kind="select", label="Event type", required=True,
+                            options=[FormFieldOption(value=v, label=v.title())
+                                     for v in ("wedding", "birthday", "corporate", "conference")]),
+    "location": FormField(name="location", kind="text", label="City", required=True, placeholder="San Jose"),
+    "date": FormField(name="date", kind="text", label="Date", required=True, placeholder="2027-06-12"),
+    "guest_count": FormField(name="guests", kind="number", label="Guests", required=True, placeholder="150"),
+    "budget": FormField(name="budget", kind="number", label="Budget (USD)", required=True, placeholder="35000"),
+    "theme": FormField(name="theme", kind="text", label="Theme (optional)", placeholder="romantic garden"),
+}
+
+
+def event_form_card(brief: EventBrief | None = None) -> FormCardPayload:
+    """Event details form. For an existing brief, only the missing fields are asked."""
+    if brief is None:
+        fields = list(EVENT_FORM_FIELDS.values())
+        title = "Plan a new event"
+    else:
+        fields = [EVENT_FORM_FIELDS[f] for f in brief.missing_fields() if f in EVENT_FORM_FIELDS]
+        fields = fields or [EVENT_FORM_FIELDS["date"]]
+        title = "A few more details"
+    return FormCardPayload(title=title, fields=fields,
+                           submit_cta=CtaAction(label="Save details", selection={"action": "create_event"},
+                                                primary=True))
+
+
+def form_to_text(values: dict) -> str:
+    """Turn submitted form values into a sentence the Event Understanding parser handles."""
+    parts = []
+    theme = str(values.get("theme") or "").strip()
+    etype = str(values.get("event_type") or "").strip()
+    if etype or theme:
+        parts.append(f"a {theme + ' ' if theme else ''}{etype or 'event'}")
+    if values.get("location"):
+        parts.append(f"in {str(values['location']).strip().title()}")
+    if values.get("date"):
+        parts.append(f"on {str(values['date']).strip()}")
+    if values.get("guests") not in (None, ""):
+        parts.append(f"for {int(float(values['guests']))} guests")
+    if values.get("budget") not in (None, ""):
+        parts.append(f"with a budget of ${float(values['budget']):,.0f}")
+    return "I want to plan " + " ".join(parts) + "." if parts else ""
 
 
 # --------------------------------------------------------------- inspiration

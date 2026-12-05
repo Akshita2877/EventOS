@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from eventos.models.booking import CompatibilityResult, CompatibilityStatus as S
+from eventos.models.booking import CompatibilityResult
+from eventos.models.booking import CompatibilityStatus as S
 from eventos.models.event import EventBrief
 from eventos.models.vendor import DataSource, Vendor
 

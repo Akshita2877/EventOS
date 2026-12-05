@@ -17,18 +17,29 @@ from eventos.agents.budget import BudgetAgent, BudgetReport, allocate, fmt_usd
 from eventos.agents.compatibility import CompatibilityEngine, overall_status
 from eventos.agents.contingency import ContingencyAgent, ReplacementPlan
 from eventos.agents.coordination import CoordinationAgent, CoordinationReport
-from eventos.agents.event_understanding import EventUnderstandingAgent, UnderstandingResult
+from eventos.agents.event_understanding import (
+    EventUnderstandingAgent,
+    UnderstandingResult,
+)
 from eventos.agents.inspiration import InspirationAgent, InspirationResult
 from eventos.agents.negotiation import NegotiationAgent
 from eventos.agents.quotation import QuotationAgent, QuoteComparison, normalize
-from eventos.agents.vendor_discovery import ALL_CATEGORIES, DiscoveryResult, VendorDiscoveryAgent
+from eventos.agents.vendor_discovery import (
+    ALL_CATEGORIES,
+    DiscoveryResult,
+    VendorDiscoveryAgent,
+)
 from eventos.config import Settings, get_settings
 from eventos.core.event_context import EventContext, load_context
 from eventos.core.execution import UserInputError, run_step
 from eventos.database.repository import NotFoundError, Repository
 from eventos.integrations.email_provider import EmailProvider, SimulatedEmailProvider
 from eventos.integrations.llm_provider import LLMProvider, build_llm_provider
-from eventos.integrations.places_provider import DemoVendorProvider, DiscoveryProvider, GooglePlacesProvider
+from eventos.integrations.places_provider import (
+    DemoVendorProvider,
+    DiscoveryProvider,
+    GooglePlacesProvider,
+)
 from eventos.integrations.vision_provider import VisionProvider, build_vision_provider
 from eventos.models.approval import Approval, ApprovalAction, ApprovalStatus
 from eventos.models.booking import (

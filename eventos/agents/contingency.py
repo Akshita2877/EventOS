@@ -14,7 +14,11 @@ from eventos.agents.budget import BudgetAgent, BudgetReport, fmt_usd, money
 from eventos.agents.compatibility import CompatibilityEngine, overall_status
 from eventos.agents.coordination import CoordinationAgent
 from eventos.core.event_context import EventContext
-from eventos.models.booking import CancellationEvent, CompatibilityResult, CompatibilityStatus
+from eventos.models.booking import (
+    CancellationEvent,
+    CompatibilityResult,
+    CompatibilityStatus,
+)
 from eventos.models.task import EventTask
 from eventos.models.vendor import Availability, Vendor
 

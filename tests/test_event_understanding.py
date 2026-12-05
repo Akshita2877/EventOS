@@ -4,7 +4,10 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from eventos.agents.event_understanding import EventUnderstandingAgent, rule_based_extract
+from eventos.agents.event_understanding import (
+    EventUnderstandingAgent,
+    rule_based_extract,
+)
 from eventos.integrations.llm_provider import LLMError, LLMProvider, NullLLMProvider
 from eventos.models.event import EventBrief, EventStatus, EventType
 

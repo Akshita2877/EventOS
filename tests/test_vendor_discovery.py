@@ -2,7 +2,11 @@ import httpx
 import pytest
 
 from eventos.agents.vendor_discovery import VendorDiscoveryAgent
-from eventos.integrations.places_provider import DemoVendorProvider, GooglePlacesProvider, ProviderError
+from eventos.integrations.places_provider import (
+    DemoVendorProvider,
+    GooglePlacesProvider,
+    ProviderError,
+)
 from eventos.models.event import EventBrief
 from eventos.models.vendor import Availability, DataSource, PriceBasis, Verification
 

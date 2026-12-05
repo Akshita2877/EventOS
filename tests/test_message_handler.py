@@ -2,7 +2,13 @@
 
 from uuid import uuid4
 
-from uagents_core.contrib.protocols.chat import ChatMessage, MetadataContent, ResourceContent, Resource, TextContent
+from uagents_core.contrib.protocols.chat import (
+    ChatMessage,
+    MetadataContent,
+    Resource,
+    ResourceContent,
+    TextContent,
+)
 from uagents_core.contrib.protocols.chat.cards import create_card_response_content
 
 from eventos.main_agent.agent import build_reply, parse_incoming
@@ -95,3 +101,56 @@ def test_build_reply_shape():
     kinds = [type(c).__name__ for c in msg.content]
     assert kinds == ["TextContent", "MetadataContent", "EndSessionContent"]
     assert isinstance(msg.content[1], MetadataContent)
+
+
+async def test_next_step_buttons_and_form_card(core):
+    from uagents_core.contrib.protocols.chat.cards import (
+        CustomCardPayload,
+        FormCardPayload,
+        validate_card_payload,
+    )
+
+    h = MessageHandler(core, enable_cards=True)
+    r = await h.handle(SENDER, "hi")
+    assert any(isinstance(c, FormCardPayload) for c in r.cards)
+
+    # Submitting the form creates the event exactly like typing it.
+    form = {"action": "create_event", "event_type": "wedding", "location": "san jose", "date": "2027-06-12",
+            "guests": 150, "budget": 35000, "theme": "romantic garden"}
+    r = await h.handle(SENDER, "", selection=form)
+    brief = core.repo.get_event(r.event_id)
+    assert brief.is_complete() and brief.guest_count == 150 and brief.location == "San Jose, California"
+
+    steps = [c for c in r.cards if isinstance(c, CustomCardPayload)]
+    assert steps, "complete brief should offer Next steps buttons"
+    button = steps[0].root.children[0].children[0]
+    assert button.action.selection == {"action": "say", "text": "plan everything"}
+
+    # Clicking a Next steps button behaves like typing the prompt.
+    r = await h.handle(SENDER, "", selection=button.action.selection)
+    assert "# Full plan" in r.text
+    for card in r.cards:  # every card we emit passes the SDK's schema validation
+        kind = {"CarouselCardPayload": "carousel", "DetailCardPayload": "detail", "FormCardPayload": "form",
+                "ReviewCardPayload": "review", "CustomCardPayload": "custom"}[type(card).__name__]
+        validate_card_payload(kind, card.model_dump(exclude_none=True))
+
+
+async def test_partial_brief_form_asks_only_missing_fields(core):
+    from uagents_core.contrib.protocols.chat.cards import FormCardPayload
+
+    h = MessageHandler(core, enable_cards=True)
+    r = await h.handle(SENDER, "a wedding in San Jose for 150 guests with a budget of $35,000")
+    form = next(c for c in r.cards if isinstance(c, FormCardPayload))
+    assert [f.name for f in form.fields] == ["date"]
+
+
+async def test_cards_disabled_sends_none(core):
+    h = MessageHandler(core, enable_cards=False)
+    r = await h.handle(SENDER, "use sample event")
+    assert r.cards == [] and r.suggestions  # suggestions still appear as "Next:" text
+
+
+def test_card_click_sent_as_json_text():
+    msg = ChatMessage(content=[TextContent(type="text", text='{"action": "say", "text": "budget"}')])
+    text, sel, _ = parse_incoming(msg)
+    assert text == "" and sel == {"action": "say", "text": "budget"}
