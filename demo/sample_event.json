@@ -1,0 +1,15 @@
+{
+  "_notice": "Sample event used by the demo walkthrough and tests.",
+  "event_type": "wedding",
+  "event_name": "Romantic Garden Wedding",
+  "location": "San Jose, California",
+  "date": "2027-06-12",
+  "guest_count": 150,
+  "budget": 35000,
+  "currency": "USD",
+  "theme": "romantic garden",
+  "color_palette": ["pastel pink", "ivory", "sage green"],
+  "venue_preferences": ["garden", "outdoor"],
+  "dietary_requirements": ["vegetarian", "gluten-free"],
+  "accessibility_requirements": ["wheelchair accessible"]
+}

@@ -1,0 +1,303 @@
+"""Chat message handling: session -> event_id, intent routing, reply rendering.
+
+Network-free so it can be tested directly and driven by the demo script. Safety-relevant
+intents (approve / reject / cancellation simulation) are routed deterministically and are
+never decided by the LLM.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from eventos.agents.event_understanding import has_event_details, rule_based_extract
+from eventos.config import DEMO_DIR
+from eventos.core.execution import StepFailed, UserInputError
+from eventos.core.orchestrator import EventOSCore
+from eventos.integrations.llm_provider import LLMError
+from eventos.main_agent import formatters as F
+from eventos.models.approval import ApprovalStatus
+from eventos.models.event import EventStatus
+
+log = logging.getLogger("eventos.handler")
+
+CATEGORY_WORDS = {
+    "venue": ["venue", "hall", "location"],
+    "catering": ["cater", "food", "menu"],
+    "photography": ["photo", "photographer"],
+    "decor": ["decor", "florist", "flower", "floral"],
+}
+APPROVAL_ID = re.compile(r"\b([A-Fa-f0-9]{4})\b")
+UPDATE_VERBS = re.compile(r"\b(change|update|make it|actually|set|now|increase|decrease|instead|move)\b", re.I)
+
+INTENTS = ["create_or_update_event", "inspiration", "discover", "compatibility", "budget", "quotes",
+           "negotiate", "book", "tasks", "cancellation", "status", "plan", "help"]
+INTENT_SYSTEM = (
+    "Classify the user's message for an event-planning assistant into exactly one intent: "
+    + ", ".join(INTENTS) + '. Respond as JSON: {"intent": "<intent>", "category": "<venue|catering|'
+    'photography|decor|null>"}'
+)
+
+
+@dataclass
+class Reply:
+    text: str
+    cards: list[Any] = field(default_factory=list)
+    event_id: str | None = None
+
+
+def find_category(text: str, default: str | None = None) -> str | None:
+    low = text.lower()
+    for cat, words in CATEGORY_WORDS.items():
+        if any(w in low for w in words):
+            return cat
+    return default
+
+
+def _source_override(low: str) -> str | None:
+    if re.search(r"\blive\b|\breal\b|google", low):
+        return "google"
+    if re.search(r"\bdemo\b|\bsample\b", low):
+        return "demo"
+    return None
+
+
+class MessageHandler:
+    def __init__(self, core: EventOSCore, enable_cards: bool = False):
+        self.core = core
+        self.enable_cards = enable_cards
+
+    # ------------------------------------------------------------ entry point
+    async def handle(self, sender: str, text: str, selection: dict | None = None,
+                     image_urls: list[str] | None = None) -> Reply:
+        text = (text or "").strip()
+        event_id = self.core.repo.get_session_event(sender)
+        if event_id and not self.core.repo.event_exists(event_id):
+            event_id = None
+        try:
+            reply = await self._route(sender, text, event_id, selection or {}, image_urls or [])
+        except UserInputError as exc:
+            reply = Reply(f"{exc}")
+        except StepFailed as exc:
+            log.error("step failed: %s", exc)
+            reply = Reply(f"Sorry - the **{exc.module}** step failed ({exc.error}). Nothing was changed "
+                          f"for that step; you can retry.")
+        except Exception as exc:  # last-resort guard: never crash the agent
+            log.exception("unhandled error")
+            reply = Reply(f"Sorry, something went wrong ({type(exc).__name__}). Nothing was committed.")
+        if not self.enable_cards:
+            reply.cards = []
+        reply.event_id = reply.event_id or self.core.repo.get_session_event(sender)
+        return reply
+
+    # --------------------------------------------------------------- routing
+    async def _route(self, sender: str, text: str, event_id: str | None, selection: dict,
+                     image_urls: list[str]) -> Reply:
+        low = text.lower()
+        action = selection.get("action")
+
+        if action:
+            return await self._card_action(sender, event_id, selection)
+        if not text and not image_urls:
+            return Reply(F.HELP_TEXT)
+        if re.fullmatch(r"(help|\?|what can you do\??|menu|commands)", low):
+            return Reply(F.HELP_TEXT)
+        if re.search(r"\b(new event|start over|reset)\b", low):
+            self.core.repo.set_session_event(sender, None)
+            return Reply("Started fresh. Describe your next event.\n\n" + F.HELP_TEXT)
+        if re.search(r"\b(use|load) (the )?(sample|demo) event\b", low):
+            return self._sample_event(sender)
+
+        if event_id is None:
+            if has_event_details(text):
+                return await self._understand(sender, text, None)
+            return Reply("Welcome to EventOS! " + F.HELP_TEXT)
+
+        brief = self.core.repo.get_event(event_id)
+
+        # -- safety-relevant, deterministic intents first
+        if re.search(r"\b(approve|approved|reject|decline)\b", low):
+            return await self._decide(event_id, low)
+        if "cancel" in low and re.search(r"\b(simulat|demo|test|what if|pretend)", low):
+            cat = find_category(low, "catering")
+            plan, approval = await self.core.simulate_cancellation(event_id, cat)
+            cards = [F.approval_card(approval)] if approval else []
+            return Reply(F.contingency_text(plan, approval), cards)
+
+        # -- event details / updates
+        if image_urls:
+            r = await self.core.analyze_inspiration(event_id, image_url=image_urls[0])
+            return Reply(F.inspiration_text(r))
+        if brief.status == EventStatus.NEEDS_INFO and has_event_details(text):
+            return await self._understand(sender, text, event_id)
+        if not re.search(r"\bquote from\b", low):
+            found = rule_based_extract(text)
+            essentials = {"event_type", "location", "date", "guest_count", "budget"} & set(found)
+            if found and (UPDATE_VERBS.search(low) or len(essentials) >= 2):
+                return await self._understand(sender, text, event_id)
+
+        intent, cat = self._keyword_intent(low)
+        if intent is None:
+            if has_event_details(text):
+                return await self._understand(sender, text, event_id)
+            intent, cat = self._llm_intent(text)
+        return await self._dispatch(sender, event_id, intent, cat, text, low)
+
+    def _keyword_intent(self, low: str) -> tuple[str | None, str | None]:
+        cat = find_category(low)
+        checks = [
+            (r"\bdone\b|\bcomplete[d]?\b|\bfinished\b", "task_done"),
+            (r"sample quote|load quote|demo quote", "load_quotes"),
+            (r"\bquote from\b", "add_quote"),
+            (r"\bcompare\b|\bquot", "quotes"),
+            (r"negotiat|counter.?offer|discount|lower the price", "negotiate"),
+            (r"\bbook\b|\breserve\b", "book"),
+            (r"\b(select|choose|switch to|pick|go with)\b", "select"),
+            (r"\btask|timeline|checklist|to-?do|deadline", "tasks"),
+            (r"\bhistory\b|\blog\b|\bruns\b", "history"),
+            (r"plan (it|everything|all|my event)|full plan|end.to.end|run the plan|plan the (wedding|event)", "plan"),
+            (r"compatib|work together|conflict", "compatibility"),
+            (r"\bbudget\b|\bcost|\bspend|afford|how much", "budget"),
+            (r"sample inspiration|demo inspiration", "sample_inspiration"),
+            (r"inspiration|\bstyle\b|\blook\b|\bvibe|aesthetic|mood ?board|pinterest", "inspiration"),
+            (r"\bfind\b|discover|\bsearch|vendors?\b|venues|caterers|photographers|florists|shortlist", "discover"),
+            (r"\bstatus\b|summary|where are we|overview|\bbrief\b", "status"),
+        ]
+        for pat, intent in checks:
+            if re.search(pat, low):
+                return intent, cat
+        return None, cat
+
+    def _llm_intent(self, text: str) -> tuple[str, str | None]:
+        if not self.core.llm.available:
+            return "help", None
+        try:
+            data = self.core.llm.complete_json(INTENT_SYSTEM, text, max_tokens=60)
+        except LLMError:
+            return "help", None
+        intent = data.get("intent") if data.get("intent") in INTENTS else "help"
+        cat = data.get("category") if data.get("category") in CATEGORY_WORDS else None
+        # Never let the LLM trigger cancellations or approvals.
+        if intent in ("cancellation", "book"):
+            intent = "help"
+        return intent, cat
+
+    async def _dispatch(self, sender, event_id, intent, cat, text, low) -> Reply:
+        c = self.core
+        if intent == "create_or_update_event":
+            return await self._understand(sender, text, event_id)
+        if intent == "plan":
+            p = await c.plan(event_id, _source_override(low))
+            body = "\n\n---\n\n".join([F.discovery_text(p.discovery), F.compatibility_text(p.compatibility),
+                                       F.budget_text(p.budget), F.tasks_text(p.tasks)])
+            head = ("# Full plan\n_EventOS Core ran: vendor discovery (4 categories in parallel) -> compatibility -> "
+                    "budget + task coordination (in parallel), all on the shared event record._")
+            return Reply(head + "\n\n" + body, [x for x in (F.vendor_carousel(p.discovery), F.budget_card(p.budget)) if x])
+        if intent == "sample_inspiration":
+            return Reply(F.inspiration_text(await c.analyze_inspiration(event_id, sample=True)))
+        if intent == "inspiration":
+            desc = re.sub(r"^\s*(inspiration|style|my style|the look)\s*[:\-]\s*", "", text, flags=re.I)
+            return Reply(F.inspiration_text(await c.analyze_inspiration(event_id, text=desc)))
+        if intent == "discover":
+            cats = (cat,) if cat and re.search(r"only|just", low) else None
+            o = await c.discover_vendors(event_id, _source_override(low), cats or ("venue", "catering", "photography", "decor"))
+            card = F.vendor_carousel(o)
+            return Reply(F.discovery_text(o), [card] if card else [])
+        if intent == "compatibility":
+            return Reply(F.compatibility_text(await c.evaluate_compatibility(event_id)))
+        if intent == "budget":
+            b = await c.budget_report(event_id)
+            return Reply(F.budget_text(b), [F.budget_card(b)])
+        if intent == "load_quotes":
+            return Reply(F.quotes_loaded_text(await c.load_sample_quotes(event_id)))
+        if intent == "add_quote":
+            m = re.search(r"quote from\s+(.+?)\s*:\s*(.+)", text, re.I | re.S)
+            if not m:
+                raise UserInputError("Use the format: `quote from <vendor name>: <quote text>`")
+            return Reply(F.quote_added_text(await c.add_quote_text(event_id, m.group(1), m.group(2))))
+        if intent == "quotes":
+            if cat:
+                return Reply(F.comparison_text(await c.compare_quotes(event_id, cat)))
+            parts = []
+            for category in ("venue", "catering", "photography", "decor"):
+                try:
+                    parts.append(F.comparison_text(await c.compare_quotes(event_id, category)))
+                except UserInputError:
+                    continue
+            if not parts:
+                raise UserInputError("No quotes on file. Say `load sample quotes` (demo) or "
+                                     "`quote from <vendor>: <text>`.")
+            return Reply("\n\n---\n\n".join(parts))
+        if intent == "negotiate":
+            o = await c.negotiate(event_id, cat or "catering")
+            return Reply(F.negotiation_text(o), [F.approval_card(o.approval)])
+        if intent == "book":
+            if not cat:
+                raise UserInputError("Which category should I request a booking for? e.g. `book venue`.")
+            r = await c.request_booking(event_id, cat)
+            return Reply(F.approval_text(r.approval), [F.approval_card(r.approval)])
+        if intent == "select":
+            ref = re.sub(r".*?\b(select|choose|switch to|pick|go with)\b\s*", "", text, flags=re.I).strip(" .")
+            v = await c.select_vendor(event_id, ref)
+            return Reply(f"Selected **{v.name}** for {v.category.value} [{v.provenance_label()}]. "
+                         f"This is a planning selection, not a booking.\n\nNext: `check compatibility` or `budget`")
+        if intent == "tasks":
+            return Reply(F.tasks_text(await c.tasks(event_id)))
+        if intent == "task_done":
+            m = re.search(r"\b(?:done|complete[d]?|finished)\s+([a-z_]+)", low)
+            if not m:
+                raise UserInputError("Use `done <task key>`, e.g. `done confirm_guest_count`.")
+            t = await c.complete_task(event_id, m.group(1))
+            return Reply(f"Marked **{t.title}** as done.\n\n" + F.tasks_text(await c.tasks(event_id)))
+        if intent == "history":
+            return Reply(F.history_text(c.history(event_id)))
+        if intent == "status":
+            return Reply(F.status_text(await c.status(event_id)))
+        return Reply(F.HELP_TEXT)
+
+    # --------------------------------------------------------------- helpers
+    async def _understand(self, sender: str, text: str, event_id: str | None) -> Reply:
+        r = await self.core.understand(text, event_id)
+        self.core.repo.set_session_event(sender, r.brief.event_id)
+        return Reply(F.understanding_text(r, is_new=event_id is None), [F.brief_card(r.brief)], r.brief.event_id)
+
+    def _sample_event(self, sender: str) -> Reply:
+        with open(DEMO_DIR / "sample_event.json", encoding="utf-8") as f:
+            data = json.load(f)
+        data.pop("_notice", None)
+        brief = self.core.create_event_from_dict(data)
+        self.core.repo.set_session_event(sender, brief.event_id)
+        return Reply("## Sample event loaded (demo)\n" + F.brief_text(brief) + "\n\nNext: `plan everything`",
+                     [F.brief_card(brief)], brief.event_id)
+
+    async def _decide(self, event_id: str, low: str) -> Reply:
+        approve = bool(re.search(r"\b(approve|approved)\b", low))
+        m = APPROVAL_ID.search(low)
+        pending = self.core.repo.list_approvals(event_id, ApprovalStatus.PENDING)
+        if m:
+            approval_id = m.group(1).upper()
+        elif len(pending) == 1:
+            approval_id = pending[0].approval_id
+        elif not pending:
+            raise UserInputError("There are no pending approvals.")
+        else:
+            raise UserInputError("Several approvals are pending - please include the id:\n"
+                                 + "\n".join(f"- `{a.approval_id}` {a.summary}" for a in pending))
+        d = await self.core.decide(event_id, approval_id, approve)
+        return Reply(F.decision_text(d))
+
+    async def _card_action(self, sender: str, event_id: str | None, sel: dict) -> Reply:
+        if event_id is None:
+            return Reply("No active event. Describe your event first.")
+        action = sel.get("action")
+        if action in ("approve", "reject") and sel.get("approval_id"):
+            d = await self.core.decide(event_id, str(sel["approval_id"]), action == "approve")
+            return Reply(F.decision_text(d))
+        mapping = {"plan": "plan", "compatibility": "compatibility", "budget": "budget",
+                   "negotiate": "negotiate", "discover": "discover"}
+        if action in mapping:
+            return await self._dispatch(sender, event_id, mapping[action], sel.get("category"), "", "")
+        return Reply(F.HELP_TEXT)

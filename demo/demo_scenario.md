@@ -1,0 +1,27 @@
+# EventOS demo scenario (ASI:One)
+
+Sample event: wedding in San Jose, California, 150 guests, $35,000, romantic garden theme, palette pastel pink / ivory / sage green.
+
+Before recording:
+- Start the agent (`python -m eventos.main_agent.agent`) and open **Chat with Agent**.
+- For the full contingency story use the demo vendors: set `EVENTOS_VENDOR_SOURCE=demo`, or include "demo" in step 3. Live Google results have no policy data, so their checks show NEEDS_VERIFICATION, which is honest but less illustrative.
+- Use a fresh chat, or say `new event` first.
+
+| Step | Say this in ASI:One | What to point out |
+|---|---|---|
+| 1. Event creation | `I want to plan a romantic garden wedding in San Jose for 150 guests with a budget of $35,000.` | The structured brief is created and EventOS asks **only** for the missing date. |
+| 1b. | `The date is June 12, 2027. Colors are pastel pink, ivory and sage green. Some guests are vegetarian and gluten-free, and my grandmother uses a wheelchair.` | The brief is updated without repeating anything; status becomes `planning`. |
+| 2. Inspiration | `inspiration: soft romantic garden with blush peonies, garden roses, eucalyptus, candle lanterns and string lights` | The style profile and the per-category hints shared with discovery. |
+| 3. Discovery | `find vendors` (or `find vendors live`) | Labeled DEMO or LIVE results; Valley Feast is EXCLUDED (capacity 120 < 150); Willow Creek ranks first on theme but is not selected because of its 22:00 curfew. |
+| 4. Compatibility | `check compatibility` | 15 checks with evidence; the external-vendor fee is noted. Try `select Gilded Arch`, then `check compatibility`, to see a setup-time CONFLICT, then `select Petal & Vine`. |
+| 5. Budget | `load sample quotes`, then `show the budget` | SIMULATED quotes; deterministic totals; **over budget by $1,910.30**; cheaper conflict-free combinations. |
+| 6. Quotes | `compare catering quotes` / `compare photography quotes` | Best value vs cheapest, and missing terms (e.g. Golden Hour has no cancellation terms). |
+| 7. Negotiation | `negotiate catering` | The draft stays within the approved allocation logic, and an approval is requested. |
+| 8. Approval | `approve` | "NOT sent (SIMULATED)", a `[SIMULATED REPLY]` counter-offer, and the counter-offer comparison. |
+| 8b. | `book catering`, then `approve <id>` | The booking is `pending_vendor_confirmation`, never "confirmed"; no payment. |
+| 9. Coordination | `show tasks` | Deadlines from the event date, blocked tasks and their dependencies. |
+| 10–11. Cancellation and recovery | `simulate caterer cancellation` | Numbered steps on the shared record; candidates with reasons; re-costed budget; affected tasks. |
+| 12. Final approval | `approve <id>` | Replacement applied, cancellation resolved, booking pending confirmation. |
+| Wrap-up | `status`, then `history` | Shared state across modules and the `agent_runs` execution log. |
+
+When run live, the cancellation shows the real number of days until the event. `python demo/run_demo.py` moves the simulated clock to two weeks before the wedding.

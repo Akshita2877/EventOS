@@ -1,0 +1,170 @@
+{
+  "_notice": "SIMULATED DEMONSTRATION QUOTES for the fictional (DEMO) vendors in sample_vendors.json. Not real offers.",
+  "quotes": [
+    {
+      "vendor_external_id": "demo-venue-rosewood",
+      "base_price": 12500,
+      "other_fees": {
+        "external vendor fee": 750,
+        "cleaning fee": 400
+      },
+      "deposit_amount": 3750,
+      "service_duration_hours": 10,
+      "included_services": [
+        "ceremony lawn",
+        "reception terrace",
+        "tables and chairs for 200",
+        "10-hour access",
+        "bridal suite"
+      ],
+      "exclusions": [
+        "linens",
+        "lighting"
+      ],
+      "cancellation_terms": "50% of fees refundable if cancelled 90+ days before the event."
+    },
+    {
+      "vendor_external_id": "demo-venue-willow",
+      "base_price": 9800,
+      "other_fees": {
+        "cleaning fee": 300
+      },
+      "deposit_amount": 2940,
+      "service_duration_hours": 8,
+      "included_services": [
+        "conservatory hall",
+        "chairs for 160"
+      ],
+      "exclusions": [
+        "tables",
+        "outside caterers not permitted"
+      ]
+    },
+    {
+      "vendor_external_id": "demo-cat-saffron",
+      "per_guest_price": 72,
+      "guest_count_basis": 150,
+      "service_charge_rate": 0.2,
+      "tax_rate": 0.0925,
+      "delivery_charge": 250,
+      "deposit_amount": 3000,
+      "service_duration_hours": 6,
+      "included_services": [
+        "plated three-course dinner",
+        "passed appetizers",
+        "service staff",
+        "cake cutting",
+        "vegetarian and gluten-free menu"
+      ],
+      "exclusions": [
+        "bar service",
+        "rentals"
+      ],
+      "cancellation_terms": "Deposit non-refundable; balance refundable if cancelled 30+ days before the event."
+    },
+    {
+      "vendor_external_id": "demo-cat-orchard",
+      "per_guest_price": 78,
+      "guest_count_basis": 150,
+      "service_charge_rate": 0.18,
+      "tax_rate": 0.0925,
+      "setup_charge": 400,
+      "deposit_amount": 2500,
+      "service_duration_hours": 6,
+      "included_services": [
+        "buffet dinner",
+        "appetizers",
+        "service staff",
+        "rentals",
+        "mobile kitchen",
+        "vegetarian and gluten-free menu"
+      ],
+      "exclusions": [
+        "bar service"
+      ]
+    },
+    {
+      "vendor_external_id": "demo-cat-willow-kitchen",
+      "per_guest_price": 85,
+      "guest_count_basis": 150,
+      "service_charge_rate": 0.18,
+      "tax_rate": 0.0925,
+      "deposit_amount": 3500,
+      "service_duration_hours": 6,
+      "included_services": [
+        "plated dinner",
+        "service staff",
+        "vegetarian and gluten-free menu"
+      ],
+      "exclusions": [
+        "bar service",
+        "rentals",
+        "cake cutting"
+      ],
+      "cancellation_terms": "Deposit non-refundable."
+    },
+    {
+      "vendor_external_id": "demo-photo-lumen",
+      "base_price": 4200,
+      "overtime_rate_per_hour": 350,
+      "expected_overtime_hours": 0,
+      "deposit_amount": 1200,
+      "service_duration_hours": 8,
+      "included_services": [
+        "8 hours coverage",
+        "two photographers",
+        "online gallery"
+      ],
+      "deliverables": [
+        "500+ edited photos",
+        "heirloom album"
+      ],
+      "cancellation_terms": "Retainer non-refundable; balance due 14 days before the event."
+    },
+    {
+      "vendor_external_id": "demo-photo-golden",
+      "base_price": 3200,
+      "travel_charge": 150,
+      "overtime_rate_per_hour": 300,
+      "expected_overtime_hours": 1,
+      "deposit_amount": 800,
+      "service_duration_hours": 6,
+      "included_services": [
+        "6 hours coverage",
+        "one photographer",
+        "online gallery"
+      ],
+      "deliverables": [
+        "300 edited photos"
+      ]
+    },
+    {
+      "vendor_external_id": "demo-decor-petal",
+      "base_price": 3800,
+      "tax_rate": 0.0925,
+      "delivery_charge": 200,
+      "setup_charge": 300,
+      "deposit_amount": 1000,
+      "included_services": [
+        "bridal bouquet",
+        "15 centerpieces",
+        "ceremony arch florals",
+        "boutonnieres"
+      ],
+      "exclusions": [
+        "candles",
+        "linens"
+      ],
+      "cancellation_terms": "50% refundable if cancelled 60+ days before the event."
+    },
+    {
+      "vendor_external_id": "demo-decor-meadow",
+      "base_price": 2900,
+      "setup_charge": 250,
+      "included_services": [
+        "15 centerpieces",
+        "bridal bouquet"
+      ]
+    }
+  ]
+}

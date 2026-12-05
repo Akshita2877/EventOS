@@ -1,0 +1,244 @@
+# EventOS: the autonomous operating system for events
+
+**Every event. One intelligent system.** Built for the SJSU Fetch-a-thon 2026 (ASI:One Agent Challenge).
+
+EventOS turns a sentence like *"a romantic garden wedding in San Jose for 150 guests with a budget of $35,000"* into a coordinated plan:
+
+- an event brief
+- a vendor shortlist
+- compatibility checks between the chosen vendors
+- a reproducible budget
+- quotation comparisons
+- negotiation drafts
+- a task graph
+- recovery from vendor cancellations
+
+You use it entirely through **ASI:One chat**. A Fetch.ai uAgent speaks the Agent Chat Protocol and is registered on Agentverse.
+
+It is wedding-first, but the event model, task templates and budget allocations are keyed by event type, so other event types can be added.
+
+---
+
+## Contents
+1. [Architecture](#architecture)
+2. [ASI:One vs EventOS: who does what](#asione-vs-eventos-who-does-what)
+3. [Specialized modules](#specialized-modules)
+4. [Shared event memory](#shared-event-memory)
+5. [Setup (macOS)](#setup-macos)
+6. [Run](#run)
+7. [Agentverse registration and ASI:One testing](#agentverse-registration-and-asione-testing)
+8. [Demo walkthrough](#demo-walkthrough)
+9. [Credentials checklist](#credentials-checklist)
+10. [Data honesty rules](#data-honesty-rules)
+11. [Tests](#tests)
+12. [Project layout](#project-layout)
+13. [GitHub publishing checklist](#github-publishing-checklist)
+14. [Known limitations and future work](#known-limitations-and-future-work)
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    U[User in ASI:One chat] -->|Agent Chat Protocol 0.3.0 via Agentverse mailbox| A
+    subgraph EventOS Planner uAgent
+      A[main_agent/agent.py<br/>ChatMessage / ChatAcknowledgement] --> H[message_handler.py<br/>session -> event_id, deterministic routing]
+    end
+    H --> C[EventOS Core - core/orchestrator.py<br/>dependencies, concurrency, approvals, retries, run log]
+    C --> EU[Event Understanding]
+    C --> IN[Inspiration]
+    C --> VD[Vendor Discovery]
+    C --> CO[Compatibility Engine]
+    C --> BU[Budget]
+    C --> QU[Quotation Intelligence]
+    C --> NE[Negotiation]
+    C --> TA[Coordination]
+    C --> CT[Contingency]
+    CT -.reuses.-> CO & BU & TA
+    EU & IN & VD & CO & BU & QU & NE & TA & CT --> DB[(Shared event memory<br/>SQLite via SQLAlchemy, keyed by event_id)]
+    VD --> GP[Google Places API New] & DM[Demo dataset]
+    EU & IN & QU --> LLM[ASI:One LLM asi1<br/>OpenAI-compatible]
+    NE --> EM[Email provider<br/>simulated]
+```
+
+More detail: [docs/architecture.md](docs/architecture.md).
+
+## ASI:One vs EventOS: who does what
+
+| Layer | Responsibility |
+|---|---|
+| **ASI:One** (Fetch.ai) | The user-facing chat. It finds agents registered on Agentverse (keyword plus semantic matching on the agent's name, description and README), forwards the user's messages to the chosen agent as `ChatMessage`s, and shows the replies. Planner Mode can split a complex request across several Agentverse agents and combine their answers. |
+| **EventOS Planner Agent** (`eventos/main_agent`) | The single agent registered on Agentverse. It acknowledges every message, maps the sender to their event, routes the request, and replies with Markdown (plus optional Interactive Cards). |
+| **EventOS Core** (`eventos/core`) | Our own application-specific orchestrator. ASI:One does not know about our internal modules, so the Core owns: step order, auto-running missing prerequisites, running independent work in parallel, approval gates, retries and timeouts, run logging, and persistence. |
+| **Specialized modules** (`eventos/agents`) | Python services, deterministic wherever possible, that all read and write the same event record. They are deliberately **not** separate Agentverse agents: they share state and run in one transaction scope, and separate agents would only add network hops. |
+
+**What we verified about Planner Mode.** The Innovation Lab pages we read (docs v1.0.5) do not document Planner Mode's delegation behaviour, so we make no claims about it. EventOS does not depend on it. A direct chat with the EventOS Planner in ASI:One runs the whole workflow, because the orchestration happens inside EventOS. If Planner Mode routes a sub-task to EventOS, that arrives as an ordinary `ChatMessage` and is handled the same way.
+
+## Specialized modules
+
+| Module | File | What it does | LLM? |
+|---|---|---|---|
+| A. Event Understanding | `agents/event_understanding.py` | Extracts the brief, validates each field (Pydantic), rejects past dates and invalid values, asks only for missing essentials (type, location, date, guests, budget), and merges follow-ups into the stored brief. | Optional, with a regex parser as fallback |
+| B. Inspiration | `agents/inspiration.py` | Builds a style profile (colors, flowers, decor, venue aesthetic, mood) from text, an image (vision model), or a labeled SAMPLE profile. Produces per-category keywords for vendor ranking. | Optional |
+| C. Vendor Discovery | `agents/vendor_discovery.py` | Searches the 4 categories in parallel (Google Places Text Search or demo data), filters by capacity and business status, and ranks with a transparent score (rating, reviews, theme match, price fit, data completeness). | No |
+| D. Compatibility Engine | `agents/compatibility.py` | 12 rule families: venue selected, venue capacity, accessibility, curfew, external catering (with external-vendor fees), kitchen, setup access, delivery windows, insurance, caterer capacity, dietary coverage, photographer timeline (with overtime cost). Each returns COMPATIBLE, CONFLICT or NEEDS_VERIFICATION with evidence and a follow-up. | No |
+| E. Budget | `agents/budget.py` | Decimal-only allocation (sums exactly), quote totals (base, service, tax, fees, overtime), deposits and balances, overspend detection, and a bounded search for cheaper conflict-free vendor combinations. | **Never** |
+| F. Quotation Intelligence | `agents/quotation.py` | Normalizes quotes, lists missing terms, and scores value (price 40 / inclusions 30 / completeness 20 / compatibility 10), explaining why the cheapest is not automatically best. | Optional, for extracting pasted quotes |
+| G. Negotiation | `agents/negotiation.py` | Drafts inquiries and proposals whose target never exceeds the approved allocation. Sends only after approval through the email abstraction (simulated, never claims delivery), and labels simulated counter-offers. | No |
+| H. Coordination | `agents/coordination.py` | Wedding task graph with deadlines relative to the event date. Detects blocked, overdue, upcoming and scheduling-conflict tasks. Generation is idempotent. | No |
+| I. Contingency | `agents/contingency.py` | Cancellation, then requirements, shortlist (re-searches if fewer than 2 feasible options), capacity, dietary, availability, price, venue compatibility, re-costed budget, affected tasks, and finally a replacement proposal that waits for approval. | No |
+
+## Shared event memory
+
+All state lives in SQLite through SQLAlchemy 2. Point `DATABASE_URL` at PostgreSQL and it works unchanged: the `data` columns use the `JSON` type.
+
+Every table carries `event_id`:
+
+`events` (brief + current vendor selections), `inspiration_profiles`, `vendors`, `quotations`, `compatibility_evaluations`, `budget_snapshots`, `negotiations`, `bookings`, `approvals`, `tasks`, `cancellations`, `agent_runs` (every module invocation with status, attempts, duration and error), and `sessions` (chat sender to active event).
+
+Modules never keep private memory. Each orchestrator step loads an `EventContext` snapshot from the database and writes its results back. That is why the contingency module can reuse the caterer requirements, shortlist, quotes, compatibility rules, budget and task graph that other modules produced earlier.
+
+## Setup (macOS)
+
+Requires Python 3.10–3.13. Python 3.12 is tested; system Python 3.14 is not supported by the pinned dependencies.
+
+```bash
+# 1. Install uv (or use python3.12 -m venv)
+brew install uv
+
+# 2. Get the code
+cd ~/eventos-ai            # or: git clone <your-repo-url> eventos-ai && cd eventos-ai
+
+# 3. Create the environment and install pinned dependencies
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
+source .venv/bin/activate
+
+# 4. Configure
+cp .env.example .env
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # paste as AGENT_SEED in .env
+# then add ASI1_API_KEY, GOOGLE_MAPS_API_KEY, AGENTVERSE_API_KEY (all optional, see checklist)
+```
+
+## Run
+
+Run all commands from the project root.
+
+```bash
+pytest -q                                   # 69 tests, offline
+python demo/run_demo.py                     # 12-step demo, offline and deterministic
+python demo/run_demo.py --live              # same, using your ASI1 / Google Places keys
+python scripts/local_chat_test.py           # real Agent Chat Protocol round-trip between two local uAgents
+python -m eventos.main_agent.agent          # start the EventOS Planner (Agentverse mailbox agent)
+```
+
+## Agentverse registration and ASI:One testing
+
+1. **Start the agent:** `python -m eventos.main_agent.agent`. Expected log lines:
+   ```
+   Starting agent with address: agent1q...
+   Agent inspector available at https://agentverse.ai/inspect/?uri=http%3A//127.0.0.1%3A8001&address=agent1q...
+   Starting mailbox client for https://agentverse.ai
+   Manifest published successfully: AgentChatProtocol
+   ```
+   A warning that there are not enough funds to register on the Almanac contract is expected. That is on-chain registration, which is out of scope. Registration on the Almanac **API** still succeeds.
+2. **Connect the mailbox.** Pick one:
+   - **Automatic:** with `AGENTVERSE_API_KEY` set, the agent calls the same SDK function as the inspector's Connect button (`uagents.mailbox.register_in_agentverse`). Look for `Mailbox connected to Agentverse using AGENTVERSE_API_KEY`. If Agentverse rejects the key, the log says so; use the manual route.
+   - **Manual:** open the inspector URL from the log, click **Connect**, then **Mailbox**.
+3. **Profile:** the agent publishes its name ("EventOS Planner"), description and [AGENT_README.md](AGENT_README.md), with capability keywords for discovery. On Agentverse, under **Agent Profile**, check them and optionally set a handle and avatar.
+4. **Chat:** in the inspector or on the Agentverse agent page, click **Chat with Agent**. This opens chat.asi1.ai with EventOS selected. To test discovery, ask ASI:One for "an agent that can plan a wedding and check vendor compatibility".
+5. Keep the process running while you chat. Messages queue in the mailbox while it is offline.
+
+**Interactive Cards:** `uagents-core` 0.4.12 ships card schemas (`chat.cards`). EventOS can attach cards for the brief, vendors, budget and approvals in `MetadataContent`, and accepts card clicks. They are **off by default** (`EVENTOS_ENABLE_CARDS=false`) because we have not yet confirmed that ASI:One renders them. Every reply is complete as text either way.
+
+## Demo walkthrough
+
+Use the prompts in [demo/demo_scenario.md](demo/demo_scenario.md) in ASI:One. `python demo/run_demo.py` runs the same script offline and prints every reply.
+
+## Credentials checklist
+
+| Variable | Needed for | Without it |
+|---|---|---|
+| `AGENT_SEED` | **Required.** Fixes the agent address. | The agent refuses to start. |
+| `AGENTVERSE_API_KEY` | Automatic mailbox connection | Connect once through the inspector link. |
+| `ASI1_API_KEY` | LLM extraction of briefs, quotes and inspiration; intent classification for free-form messages; image analysis | Deterministic parsers and keyword routing (recorded as `degraded` in `agent_runs` only when an LLM call was attempted and failed). |
+| `GOOGLE_MAPS_API_KEY` | Live vendor discovery (Places API (New), Text Search must be enabled) | Labeled demo dataset. |
+| `EVENTOS_VENDOR_SOURCE` | `auto` / `demo` / `google`. Users can also say "find vendors live" or "... demo". | `auto` |
+| `DATABASE_URL` | Storage location | `sqlite:///eventos.db` |
+
+No email provider key exists, because only the simulated email provider ships.
+
+## Data honesty rules
+
+These are enforced in code and covered by tests:
+
+- Every vendor carries `source` (`google_places` / `demo` / `user`), `price_basis` (`published` / `estimated` / `vendor_quoted` / `simulated`), `availability` (default `unverified`) and `verification`.
+- Demo businesses are fictional, named "(DEMO)", and use `.invalid` emails.
+- Google Places gives no prices. EventOS shows a category-benchmark **estimate**, labeled "not a vendor price".
+- Unknown policies are always **NEEDS_VERIFICATION**, never assumed true. Evidence shows where each fact came from.
+- A booking approval creates `pending_vendor_confirmation`, never "confirmed". No payments exist anywhere in the code.
+- The email provider is simulated and returns `delivered=False`. Replies say "NOT sent". Vendor counter-offers are tagged `[SIMULATED REPLY]`.
+- Approvals are routed deterministically (never by the LLM). They are idempotent, and a newer request for the same action supersedes the older one.
+- A failed integration is recorded as `failed` or `degraded` in `agent_runs`, never `success`. A failed live search falls back to demo data and says so in the reply.
+
+## Tests
+
+```bash
+pytest -q
+```
+
+The suite covers:
+- event creation, validation, missing info and LLM fallback
+- persistence and idempotent upserts
+- vendor filtering and ranking, including Places parsing and failure through a mocked transport
+- every compatibility rule and conflict type
+- budget arithmetic, overspend detection and alternatives
+- quote normalization, missing fields and value comparison
+- task dependencies, overdue and conflict detection
+- the full cancellation-recovery flow
+- approval enforcement and idempotency
+- orchestrator retries and timeouts
+- the full conversation through the message handler
+- chat-protocol message parsing and building
+
+## Project layout
+
+```
+eventos/
+  main_agent/   agent.py (uAgent + chat protocol), message_handler.py, formatters.py
+  core/         orchestrator.py, event_context.py, execution.py
+  agents/       9 specialized modules
+  models/       Pydantic models (event, vendor, quotation, task, approval, booking/results)
+  database/     schema.py, repository.py, session.py
+  integrations/ llm_provider.py, vision_provider.py, places_provider.py, email_provider.py
+  config.py
+demo/           sample_event.json, sample_vendors.json, sample_quotes.json, sample_inspiration.json,
+                demo_scenario.md, run_demo.py
+scripts/        local_chat_test.py
+tests/          69 tests
+docs/           architecture.md
+AGENT_README.md Agentverse profile README
+```
+
+Compared with the suggested structure, the `tools/` layer was folded into `integrations/` (providers) and `agents/` (logic) to avoid a second wrapper layer.
+
+## GitHub publishing checklist
+
+- [ ] `git status`: confirm `.env` and `*.db` are **not** staged (both are in `.gitignore`).
+- [ ] `git grep -nE "sk-|AIza|av-" -- . ':!*.md'` finds no secrets.
+- [ ] Create a public repository on GitHub, then `git remote add origin <url>` and `git push -u origin main`.
+- [ ] Add the agent address and Agentverse profile link to this README.
+- [ ] Record the demo video in ASI:One using `demo/demo_scenario.md`.
+- [ ] Optionally add CI that runs `pytest -q`.
+
+## Known limitations and future work
+
+- **Planner Mode** delegation has not been verified against EventOS. **Interactive Cards** are implemented but have not yet been checked for rendering in ASI:One.
+- **Image inspiration** depends on whether ASI:One forwards images as `ResourceContent` and whether the `asi1` model accepts `image_url` input. Both are unverified. EventOS falls back to asking for a text description.
+- **Live vendors carry no policy data** (Google Places has none), so their compatibility checks are NEEDS_VERIFICATION. Collecting policies from vendor replies would turn these into real results.
+- **PDF quotes** are not parsed (chat is text). Pasted quote text is supported.
+- **Email** is simulated. A real provider (e.g. SendGrid or Gmail API) plugs into `EmailProvider`. Inbound vendor replies are not ingested.
+- The **reception timeline** is assumed to be 16:00–23:00 for curfew and photographer checks, and this is stated in every affected result. It could become a brief field.
+- Task templates and budget allocations are wedding-specific. Other event types would need their own templates.
+- Single-process SQLite. Use PostgreSQL via `DATABASE_URL` for multiple workers.

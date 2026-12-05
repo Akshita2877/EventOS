@@ -1,0 +1,280 @@
+{
+  "_notice": "SIMULATED DEMONSTRATION DATA. Every business below is fictional and marked (DEMO). Names, ratings, prices, policies and availability are invented for a reproducible demo and must never be presented as real.",
+  "vendors": [
+    {
+      "id": "demo-venue-rosewood",
+      "name": "Rosewood Garden Estate (DEMO)",
+      "category": "venue",
+      "city": "San Jose, California",
+      "address": "Fictional address - Willow Glen area, San Jose, CA",
+      "rating": 4.8,
+      "rating_count": 212,
+      "email": "events@rosewood-demo.invalid",
+      "price_estimate": 12500,
+      "available": true,
+      "tags": ["garden", "romantic", "outdoor", "lawn", "terrace", "estate"],
+      "policies": {
+        "max_capacity": 200,
+        "allows_external_catering": true,
+        "has_kitchen": true,
+        "setup_access_hours_before": 6,
+        "delivery_window": "08:00-14:00",
+        "curfew": "23:00",
+        "external_vendor_fee": 750,
+        "requires_vendor_insurance": true,
+        "outdoor_space": true,
+        "wheelchair_accessible": true
+      }
+    },
+    {
+      "id": "demo-venue-willow",
+      "name": "Willow Creek Conservatory (DEMO)",
+      "category": "venue",
+      "city": "San Jose, California",
+      "address": "Fictional address - Almaden Valley, San Jose, CA",
+      "rating": 4.6,
+      "rating_count": 148,
+      "email": "hello@willowcreek-demo.invalid",
+      "price_estimate": 9800,
+      "available": true,
+      "tags": ["garden", "greenhouse", "conservatory", "romantic", "indoor"],
+      "policies": {
+        "max_capacity": 160,
+        "allows_external_catering": false,
+        "in_house_caterer_id": "demo-cat-willow-kitchen",
+        "has_kitchen": true,
+        "setup_access_hours_before": 3,
+        "delivery_window": "10:00-13:00",
+        "curfew": "22:00",
+        "requires_vendor_insurance": true,
+        "outdoor_space": false,
+        "wheelchair_accessible": true
+      }
+    },
+    {
+      "id": "demo-venue-almaden",
+      "name": "Almaden Grand Ballroom (DEMO)",
+      "category": "venue",
+      "city": "San Jose, California",
+      "address": "Fictional address - Downtown San Jose, CA",
+      "rating": 4.3,
+      "rating_count": 96,
+      "email": "booking@almaden-demo.invalid",
+      "price_estimate": 8500,
+      "available": true,
+      "tags": ["ballroom", "indoor", "classic"],
+      "policies": {
+        "max_capacity": 300
+      }
+    },
+    {
+      "id": "demo-cat-saffron",
+      "name": "Saffron & Sage Catering (DEMO)",
+      "category": "catering",
+      "city": "San Jose, California",
+      "address": "Fictional address - San Jose, CA",
+      "rating": 4.9,
+      "rating_count": 301,
+      "email": "quotes@saffronsage-demo.invalid",
+      "price_per_guest": 72,
+      "available": true,
+      "tags": ["farm-to-table", "garden party", "plated dinner"],
+      "policies": {
+        "max_guests": 250,
+        "requires_kitchen": true,
+        "setup_hours_needed": 3,
+        "vendor_delivery_window": "09:00-12:00",
+        "has_insurance": true,
+        "dietary_options": ["vegetarian", "vegan", "gluten-free", "halal"]
+      }
+    },
+    {
+      "id": "demo-cat-orchard",
+      "name": "Orchard Table Caterers (DEMO)",
+      "category": "catering",
+      "city": "Campbell, California",
+      "address": "Fictional address - Campbell, CA",
+      "rating": 4.7,
+      "rating_count": 187,
+      "email": "events@orchardtable-demo.invalid",
+      "price_per_guest": 78,
+      "available": true,
+      "tags": ["buffet", "mobile kitchen", "seasonal", "garden"],
+      "policies": {
+        "max_guests": 180,
+        "requires_kitchen": false,
+        "setup_hours_needed": 2,
+        "vendor_delivery_window": "10:00-14:00",
+        "has_insurance": true,
+        "dietary_options": ["vegetarian", "vegan", "gluten-free"]
+      }
+    },
+    {
+      "id": "demo-cat-willow-kitchen",
+      "name": "Willow Creek In-House Kitchen (DEMO)",
+      "category": "catering",
+      "city": "San Jose, California",
+      "address": "Fictional address - Almaden Valley, San Jose, CA",
+      "rating": 4.5,
+      "rating_count": 88,
+      "email": "kitchen@willowcreek-demo.invalid",
+      "price_per_guest": 85,
+      "available": true,
+      "tags": ["in-house", "plated dinner"],
+      "policies": {
+        "max_guests": 160,
+        "requires_kitchen": true,
+        "setup_hours_needed": 2,
+        "vendor_delivery_window": "10:00-13:00",
+        "has_insurance": true,
+        "dietary_options": ["vegetarian", "gluten-free"]
+      }
+    },
+    {
+      "id": "demo-cat-valley",
+      "name": "Valley Feast Co. (DEMO)",
+      "category": "catering",
+      "city": "San Jose, California",
+      "address": "Fictional address - San Jose, CA",
+      "rating": 4.2,
+      "rating_count": 54,
+      "email": "info@valleyfeast-demo.invalid",
+      "price_per_guest": 55,
+      "available": true,
+      "tags": ["family style", "budget"],
+      "policies": {
+        "max_guests": 120,
+        "requires_kitchen": false,
+        "has_insurance": true,
+        "dietary_options": ["vegetarian"]
+      }
+    },
+    {
+      "id": "demo-cat-blossom",
+      "name": "Blossom Bites Catering (DEMO)",
+      "category": "catering",
+      "city": "Santa Clara, California",
+      "address": "Fictional address - Santa Clara, CA",
+      "rating": 4.4,
+      "rating_count": 73,
+      "email": "orders@blossombites-demo.invalid",
+      "price_per_guest": 68,
+      "available": true,
+      "tags": ["garden", "small bites", "romantic"],
+      "policies": {
+        "max_guests": 200,
+        "requires_kitchen": true,
+        "setup_hours_needed": 2,
+        "vendor_delivery_window": "06:00-07:30",
+        "dietary_options": ["vegetarian", "vegan"]
+      }
+    },
+    {
+      "id": "demo-photo-lumen",
+      "name": "Lumen & Lace Photography (DEMO)",
+      "category": "photography",
+      "city": "San Jose, California",
+      "address": "Fictional address - San Jose, CA",
+      "rating": 4.9,
+      "rating_count": 164,
+      "email": "book@lumenlace-demo.invalid",
+      "price_estimate": 4200,
+      "available": true,
+      "tags": ["romantic", "fine art", "garden", "natural light"],
+      "policies": {
+        "coverage_hours": 8,
+        "overtime_rate_per_hour": 350,
+        "has_insurance": true,
+        "travel_radius_miles": 60
+      }
+    },
+    {
+      "id": "demo-photo-golden",
+      "name": "Golden Hour Studio (DEMO)",
+      "category": "photography",
+      "city": "San Jose, California",
+      "address": "Fictional address - San Jose, CA",
+      "rating": 4.6,
+      "rating_count": 92,
+      "email": "hi@goldenhour-demo.invalid",
+      "price_estimate": 3200,
+      "available": true,
+      "tags": ["candid", "documentary"],
+      "policies": {
+        "coverage_hours": 6,
+        "overtime_rate_per_hour": 300
+      }
+    },
+    {
+      "id": "demo-photo-candid",
+      "name": "Candid Bay Weddings (DEMO)",
+      "category": "photography",
+      "city": "Palo Alto, California",
+      "address": "Fictional address - Palo Alto, CA",
+      "rating": 4.7,
+      "rating_count": 120,
+      "email": "studio@candidbay-demo.invalid",
+      "price_estimate": 5600,
+      "available": true,
+      "tags": ["editorial", "film"],
+      "policies": {
+        "coverage_hours": 10,
+        "overtime_rate_per_hour": 400,
+        "has_insurance": true
+      }
+    },
+    {
+      "id": "demo-decor-petal",
+      "name": "Petal & Vine Florals (DEMO)",
+      "category": "decor",
+      "city": "San Jose, California",
+      "address": "Fictional address - San Jose, CA",
+      "rating": 4.8,
+      "rating_count": 140,
+      "email": "studio@petalvine-demo.invalid",
+      "price_estimate": 3800,
+      "available": true,
+      "tags": ["garden", "romantic", "peonies", "roses", "pastel", "florist"],
+      "policies": {
+        "setup_hours_needed": 5,
+        "vendor_delivery_window": "08:00-11:00",
+        "has_insurance": true
+      }
+    },
+    {
+      "id": "demo-decor-gilded",
+      "name": "Gilded Arch Events (DEMO)",
+      "category": "decor",
+      "city": "San Jose, California",
+      "address": "Fictional address - San Jose, CA",
+      "rating": 4.5,
+      "rating_count": 77,
+      "email": "design@gildedarch-demo.invalid",
+      "price_estimate": 5200,
+      "available": true,
+      "tags": ["glam", "gold", "draping", "lighting"],
+      "policies": {
+        "setup_hours_needed": 8,
+        "vendor_delivery_window": "07:00-12:00",
+        "has_insurance": true
+      }
+    },
+    {
+      "id": "demo-decor-meadow",
+      "name": "Meadow Muse Design (DEMO)",
+      "category": "decor",
+      "city": "Los Gatos, California",
+      "address": "Fictional address - Los Gatos, CA",
+      "rating": 4.4,
+      "rating_count": 61,
+      "email": "hello@meadowmuse-demo.invalid",
+      "price_estimate": 2900,
+      "available": true,
+      "tags": ["rustic", "wildflower", "garden"],
+      "policies": {
+        "setup_hours_needed": 4,
+        "vendor_delivery_window": "09:00-12:00"
+      }
+    }
+  ]
+}

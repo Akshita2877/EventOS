@@ -1,0 +1,438 @@
+"""Render orchestrator results as chat-friendly Markdown (+ optional ASI interactive cards).
+
+Every reply keeps simulated / estimated / live data visibly labeled.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from uagents_core.contrib.protocols.chat.cards import (
+    CarouselCardPayload,
+    CarouselItem,
+    CtaAction,
+    DetailCardPayload,
+    DetailSummaryRow,
+    ReviewCardPayload,
+    ReviewSummaryRow,
+)
+
+from eventos.agents.budget import BudgetReport
+from eventos.agents.contingency import ReplacementPlan
+from eventos.agents.coordination import CoordinationReport
+from eventos.agents.event_understanding import UnderstandingResult
+from eventos.agents.inspiration import InspirationResult
+from eventos.agents.quotation import QuoteComparison
+from eventos.core.orchestrator import (
+    CompatibilityOutcome,
+    DecisionOutcome,
+    DiscoveryOutcome,
+    EventStatusSummary,
+    NegotiationOutcome,
+)
+from eventos.models.approval import Approval
+from eventos.models.booking import CompatibilityStatus
+from eventos.models.event import EventBrief
+from eventos.models.quotation import Quotation
+from eventos.models.vendor import Vendor
+
+STATUS_MARK = {
+    CompatibilityStatus.COMPATIBLE: "OK",
+    CompatibilityStatus.CONFLICT: "CONFLICT",
+    CompatibilityStatus.NEEDS_VERIFICATION: "VERIFY",
+}
+
+
+def usd(x: Decimal | float | int | None) -> str:
+    if x is None:
+        return "n/a"
+    x = Decimal(str(x))
+    sign = "-" if x < 0 else ""
+    return f"{sign}${abs(x):,.2f}"
+
+
+def _title(cat: str) -> str:
+    return {"venue": "Venue", "catering": "Catering", "photography": "Photography", "decor": "Decor & florals"}.get(
+        cat, cat.title())
+
+
+# --------------------------------------------------------------------- brief
+def brief_text(b: EventBrief) -> str:
+    rows = [
+        ("Event", b.display_name()),
+        ("Type", b.event_type.value if b.event_type else "-"),
+        ("Location", b.location or "-"),
+        ("Date", b.date.isoformat() if b.date else "-"),
+        ("Guests", str(b.guest_count) if b.guest_count else "-"),
+        ("Budget", f"{usd(b.budget)} {b.currency}" if b.budget else "-"),
+        ("Theme", b.theme or "-"),
+        ("Colors", ", ".join(b.color_palette) or "-"),
+        ("Venue preferences", ", ".join(b.venue_preferences) or "-"),
+        ("Dietary", ", ".join(b.dietary_requirements) or "-"),
+        ("Accessibility", ", ".join(b.accessibility_requirements) or "-"),
+    ]
+    lines = [f"- **{k}:** {v}" for k, v in rows]
+    return "\n".join(lines) + f"\n- **Event ID:** `{b.event_id}` (status: {b.status.value})"
+
+
+def understanding_text(r: UnderstandingResult, is_new: bool) -> str:
+    head = "## Event brief created" if is_new else "## Event brief updated"
+    out = [head, brief_text(r.brief)]
+    if r.updated_fields and not is_new:
+        out.append("Updated: " + ", ".join(f.replace("_", " ") for f in r.updated_fields))
+    if r.degraded_reason:
+        out.append(f"_Note: {r.degraded_reason}_")
+    if r.questions:
+        out.append("### I still need\n" + "\n".join(f"- {q}" for q in r.questions))
+    else:
+        out.append("### Next\n- `plan everything` - discover vendors, check compatibility, budget and tasks\n"
+                   "- or step by step: `inspiration: <describe your style>`, `find vendors`")
+    return "\n\n".join(out)
+
+
+def brief_card(b: EventBrief) -> DetailCardPayload:
+    return DetailCardPayload(
+        title=b.display_name(),
+        summary_rows=[DetailSummaryRow(label=k, value=v) for k, v in (
+            ("Date", b.date.isoformat() if b.date else "needed"),
+            ("Guests", str(b.guest_count or "needed")),
+            ("Budget", usd(b.budget) if b.budget else "needed"),
+            ("Location", b.location or "needed"),
+        )],
+        ctas=[CtaAction(label="Plan everything", selection={"action": "plan"}, primary=True)],
+    )
+
+
+# --------------------------------------------------------------- inspiration
+def inspiration_text(r: InspirationResult) -> str:
+    if r.profile is None:
+        return f"## Inspiration\n{r.message}" + (f"\n\n_({r.degraded_reason})_" if r.degraded_reason else "")
+    p = r.profile
+    label = {"sample": "SAMPLE PROFILE (demo, not from a real image)", "llm": "from your description (ASI1 LLM)",
+             "rule_based": "from your description (keyword analysis)", "vision_llm": "from your image (vision model)"}
+    out = [f"## Inspiration profile - {label.get(p.analysis_mode, p.analysis_mode)}"]
+    for name, vals in (("Style", p.style_keywords), ("Colors", p.colors), ("Flowers", p.flowers),
+                       ("Decor", p.decor_elements), ("Venue aesthetic", p.venue_aesthetic)):
+        if vals:
+            out.append(f"- **{name}:** {', '.join(vals)}")
+    if p.mood:
+        out.append(f"- **Mood:** {p.mood}")
+    hints = {k: v for k, v in p.vendor_hints.items() if v}
+    if hints:
+        out.append("\nShared with vendor discovery & ranking: " + "; ".join(f"{k}: {', '.join(v)}" for k, v in hints.items()))
+    if r.degraded_reason:
+        out.append(f"\n_Note: {r.degraded_reason}_")
+    out.append("\nNext: `find vendors`")
+    return "\n".join(out)
+
+
+# ----------------------------------------------------------------- discovery
+def _vendor_line(v: Vendor, selected: bool, skipped: str | None = None) -> str:
+    bits = [f"**{v.name}**" + (" (selected)" if selected else "")]
+    if v.rating is not None:
+        bits.append(f"{v.rating}★ ({v.rating_count or 0})")
+    if v.price_estimate is not None:
+        bits.append(f"{usd(v.price_estimate)} [{v.price_basis.value}]")
+    bits.append(v.provenance_label())
+    line = " - ".join(bits)
+    if v.excluded_reason:
+        line += f" - EXCLUDED: {v.excluded_reason}"
+    elif skipped and not selected:
+        line += f" - not selected (conflict: {skipped})"
+    extras = [x for x in (v.address, v.website, v.phone) if x]
+    if extras and v.source.value == "google_places":
+        line += "\n    " + " | ".join(extras)
+    return f"- {line}"
+
+
+def discovery_text(o: DiscoveryOutcome, limit: int = 4) -> str:
+    r = o.result
+    out = ["## Vendor shortlist"]
+    sources = set(r.source_used.values())
+    if sources == {"demo"}:
+        out.append("_Source: DEMO DATA - fictional businesses, simulated prices/policies._")
+    elif "demo" in sources:
+        out.append("_Source: mixed - LIVE Google Places for some categories, DEMO data for others._")
+    else:
+        out.append("_Source: LIVE Google Places results. Prices are EventOS estimates, availability unverified._")
+    for cat, vendors in r.vendors.items():
+        sel = o.selections.get(cat)
+        out.append(f"\n### {_title(cat)}")
+        if not vendors:
+            out.append("- none found")
+        shown = [v for v in vendors if not v.excluded_reason][:limit] + [v for v in vendors if v.excluded_reason]
+        for v in shown:
+            out.append(_vendor_line(v, sel is not None and sel.vendor_id == v.vendor_id, o.skipped.get(v.vendor_id)))
+    for n in r.notes:
+        out.append(f"\n_Note: {n}_")
+    out.append("\nNext: `check compatibility`, `select <vendor name>`, or `budget`")
+    return "\n".join(out)
+
+
+def vendor_carousel(o: DiscoveryOutcome) -> CarouselCardPayload | None:
+    items = []
+    for cat, v in o.selections.items():
+        items.append(CarouselItem(
+            id=v.vendor_id, title=v.name, subtitle=_title(cat),
+            secondary_text=f"{usd(v.price_estimate)} [{v.price_basis.value}] - {v.provenance_label()}",
+            primary_cta=CtaAction(label="Check compatibility", selection={"action": "compatibility"})))
+    return CarouselCardPayload(title="Proposed vendors", items=items) if items else None
+
+
+# ------------------------------------------------------------- compatibility
+def compatibility_text(o: CompatibilityOutcome) -> str:
+    out = [f"## Compatibility check - overall: **{o.overall.value}**"]
+    if o.prerequisites_run:
+        out.append(f"_Ran prerequisites first: {', '.join(o.prerequisites_run)}._")
+    out.append("Selected: " + "; ".join(f"{_title(c)}: {v.name}" for c, v in o.selections.items()))
+    order = {CompatibilityStatus.CONFLICT: 0, CompatibilityStatus.NEEDS_VERIFICATION: 1, CompatibilityStatus.COMPATIBLE: 2}
+    for r in sorted(o.results, key=lambda r: order[r.status]):
+        line = f"- [{STATUS_MARK[r.status]}] **{r.rule.replace('_', ' ')}** - {r.explanation}"
+        line += f"\n    Evidence: {r.evidence}"
+        if r.follow_up and r.status != CompatibilityStatus.COMPATIBLE:
+            line += f"\n    Follow-up: {r.follow_up}"
+        elif r.follow_up:
+            line += f"\n    Note: {r.follow_up}"
+        out.append(line)
+    out.append("\nNext: `budget`")
+    return "\n".join(out)
+
+
+# -------------------------------------------------------------------- budget
+def budget_text(b: BudgetReport) -> str:
+    out = [f"## Budget - {usd(b.total_budget)} {b.currency}",
+           "| Category | Allocated | Vendor | Planned cost | Basis | Variance |",
+           "|---|---|---|---|---|---|"]
+    for line in b.lines:
+        extras = "".join(f" + {usd(v)} {k}" for k, v in line.extras.items())
+        out.append(f"| {_title(line.category)} | {usd(line.allocated)} | {line.vendor_name or '-'} | "
+                   f"{usd(line.total)}{' (incl.' + extras + ')' if extras else ''} | {line.basis} | {usd(line.variance)} |")
+    for cat in ("contingency", "other"):
+        out.append(f"| {cat.title()} reserve | {usd(b.allocations[cat])} | - | - | reserved | - |")
+    out.append("")
+    out.append(f"- **Planned vendor total:** {usd(b.planned_vendor_total)}")
+    out.append(f"- **Remaining budget:** {usd(b.remaining)}")
+    if b.deposits_due:
+        out.append(f"- **Deposits due:** {usd(b.deposits_due)} (paid: {usd(b.deposits_paid)})")
+    if b.over_budget:
+        out.append(f"- **OVER BUDGET by {usd(-b.remaining)}.**")
+    elif b.reserves_at_risk:
+        out.append("- Warning: vendor costs are eating into the contingency/other reserves.")
+    over = [line for line in b.lines if line.over]
+    if over:
+        out.append("- Over allocation: " + ", ".join(f"{_title(line.category)} ({usd(-line.variance)})" for line in over))
+    if b.alternatives:
+        out.append("\n### Cheaper conflict-free combinations")
+        for i, a in enumerate(b.alternatives, 1):
+            names = ", ".join(f"{_title(c)}: {n}" for c, n in a.vendor_names.items())
+            tag = "within budget" if a.within_budget else "still over budget"
+            out.append(f"{i}. {usd(a.total)} (saves {usd(a.savings)}, {tag}, "
+                       f"{a.unverified_checks} checks still need verification) - {names}")
+    out.append("\n_All figures are computed deterministically from stored quotes/estimates; "
+               "simulated and estimated amounts are labeled in the Basis column._")
+    out.append("\nNext: `compare catering quotes`, `negotiate catering`, or `select <vendor>`")
+    return "\n".join(out)
+
+
+def budget_card(b: BudgetReport) -> DetailCardPayload:
+    worst = max(b.lines, key=lambda line: line.total - line.allocated)
+    return DetailCardPayload(
+        title=f"Budget {usd(b.total_budget)}",
+        summary_rows=[DetailSummaryRow(label="Planned", value=usd(b.planned_vendor_total)),
+                      DetailSummaryRow(label="Remaining", value=usd(b.remaining)),
+                      DetailSummaryRow(label="Status", value="Over budget" if b.over_budget else "Within budget")],
+        ctas=[CtaAction(label=f"Negotiate {worst.category}", selection={"action": "negotiate", "category": worst.category},
+                        primary=True)],
+    )
+
+
+# ---------------------------------------------------------------- quotations
+def quotes_loaded_text(quotes: list[Quotation]) -> str:
+    if not quotes:
+        return "Sample quotes are already loaded (or no DEMO vendors are on file to attach them to)."
+    out = [f"## Loaded {len(quotes)} SIMULATED sample quotations (demo data, not real offers)"]
+    for q in quotes:
+        miss = f" - missing: {', '.join(q.missing_fields)}" if q.missing_fields else ""
+        out.append(f"- {_title(q.category.value)}: {q.vendor_name}{miss}")
+    out.append("\nNext: `compare catering quotes` (or venue / photography / decor), or `budget`")
+    return "\n".join(out)
+
+
+def quote_added_text(q: Quotation) -> str:
+    out = [f"## Quote recorded for {q.vendor_name}", f"_Source: {q.source}; basis: {q.price_basis.value}_"]
+    if q.missing_fields:
+        out.append("Missing information: " + ", ".join(q.missing_fields))
+    return "\n".join(out)
+
+
+def comparison_text(c: QuoteComparison) -> str:
+    out = [f"## {_title(c.category)} quotation comparison"]
+    for a in c.assessments:
+        q, bd = a.quote, a.breakdown
+        tags = []
+        if q.quote_id == c.recommended_quote_id:
+            tags.append("BEST VALUE")
+        if q.quote_id == c.cheapest_quote_id:
+            tags.append("CHEAPEST")
+        out.append(f"\n### {q.vendor_name}{' - ' + ', '.join(tags) if tags else ''}")
+        out.append(f"- Total: **{usd(bd.total)}** (base {usd(bd.base)}, service {usd(bd.service_charge)}, "
+                   f"tax {usd(bd.tax)}" + "".join(f", {k} {usd(v)}" for k, v in bd.fees.items()) + ")")
+        out.append(f"- Basis: {q.price_basis.value} ({q.status.value}); compatibility: {a.compatibility}; "
+                   f"value score {a.value_score}/100")
+        if q.included_services:
+            out.append(f"- Includes: {', '.join(q.included_services)}")
+        if bd.deposit is not None:
+            out.append(f"- Deposit: {usd(bd.deposit)}; remaining after deposit {usd(bd.total - bd.deposit)}")
+        if q.cancellation_terms:
+            out.append(f"- Cancellation: {q.cancellation_terms}")
+        for n in a.notes:
+            out.append(f"- {n}")
+    out.append(f"\n**Assessment:** {c.explanation}")
+    for d in c.differences:
+        out.append(f"- {d}")
+    out.append("\nNext: `negotiate " + c.category + "` or `book " + c.category + "`")
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------- negotiation
+def negotiation_text(o: NegotiationOutcome) -> str:
+    n = o.negotiation
+    out = [f"## Draft {n.kind} for {n.vendor_name}"]
+    if o.current_total != "n/a":
+        out.append(f"Current quote total: ${o.current_total}; target: {usd(n.target_price)} ({o.rationale})")
+    else:
+        out.append(o.rationale)
+    out.append("```\n" + n.message + "\n```")
+    out.append(approval_text(o.approval))
+    return "\n\n".join(out)
+
+
+# ------------------------------------------------------------------ approvals
+def approval_text(a: Approval) -> str:
+    lines = [f"### Approval needed - `{a.approval_id}`", f"**{a.summary}**"]
+    lines += [f"- {d}" for d in a.details]
+    lines.append(f"\nReply `approve {a.approval_id}` or `reject {a.approval_id}`. Nothing happens until you approve.")
+    return "\n".join(lines)
+
+
+def approval_card(a: Approval) -> ReviewCardPayload:
+    rows = [ReviewSummaryRow(label="Action", value=a.summary)]
+    rows += [ReviewSummaryRow(label=f"Detail {i}", value=d) for i, d in enumerate(a.details[:4], 1)]
+    return ReviewCardPayload(
+        title=f"Approval {a.approval_id}",
+        summary_rows=rows,
+        approve_cta=CtaAction(label="Approve", selection={"action": "approve", "approval_id": a.approval_id}, primary=True),
+        reject_cta=CtaAction(label="Reject", selection={"action": "reject", "approval_id": a.approval_id}),
+    )
+
+
+def decision_text(d: DecisionOutcome) -> str:
+    head = f"## {'Approved' if d.applied else 'Rejected'}: {d.approval.summary} (`{d.approval.approval_id}`)"
+    return head + "\n" + "\n".join(f"- {m}" for m in d.messages)
+
+
+# ------------------------------------------------------------------- tasks
+def tasks_text(r: CoordinationReport) -> str:
+    out = ["## Event tasks", "| Task | Due | Status | Depends on |", "|---|---|---|---|"]
+    for t in sorted(r.tasks, key=lambda t: (t.due_date is None, t.due_date)):
+        out.append(f"| {t.title} (`{t.key}`) | {t.due_date or '-'} | {t.status.value} | "
+                   f"{', '.join(t.depends_on) or '-'} |")
+    if r.overdue:
+        out.append("\n**Overdue:** " + ", ".join(t.title for t in r.overdue))
+    if r.upcoming:
+        out.append("**Due within 30 days:** " + ", ".join(f"{t.title} ({t.due_date})" for t in r.upcoming))
+    ready = [t for t in r.ready if t.status.value == "pending"]
+    if ready:
+        out.append("**Ready to start:** " + ", ".join(t.title for t in ready[:5]))
+    if r.blocked:
+        out.append("**Blocked:** " + "; ".join(f"{t.title} (waiting on {', '.join(d)})" for t, d in r.blocked[:5]))
+    if r.conflicts:
+        out.append("**Scheduling conflicts:**\n" + "\n".join(f"- {c}" for c in r.conflicts))
+    out.append("\nMark progress with `done <task key>`.")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- contingency
+def contingency_text(plan: ReplacementPlan, approval: Approval | None) -> str:
+    c = plan.cancellation
+    out = [f"## SIMULATED cancellation: {c.vendor_name} ({c.category})",
+           f"_{c.reason}_",
+           "### What EventOS did (using the shared event record)"]
+    out += [f"- {s}" for s in plan.steps]
+    out.append("\n### Candidates")
+    for a in plan.candidates:
+        mark = STATUS_MARK[a.status]
+        out.append(f"- [{mark}] **{a.vendor.name}** - {usd(a.cost)} ({a.cost_basis}), "
+                   f"{'+' if a.cost_delta >= 0 else '-'}{usd(abs(a.cost_delta))} vs cancelled vendor; "
+                   f"availability: {a.availability}")
+        for reason in a.reasons[:3]:
+            out.append(f"    - {reason}")
+    if plan.chosen:
+        out.append(f"\n**Recommended replacement:** {plan.chosen.vendor.name}")
+    if plan.budget_before and plan.budget_after:
+        out.append(f"- Budget: planned {usd(plan.budget_before.planned_vendor_total)} -> "
+                   f"{usd(plan.budget_after.planned_vendor_total)}; remaining {usd(plan.budget_after.remaining)}")
+        if plan.budget_after.over_budget:
+            out.append(f"- **Warning:** the replacement puts the plan over budget by {usd(-plan.budget_after.remaining)}. "
+                       f"Options: use the contingency reserve, negotiate with the new caterer, or say `budget` "
+                       f"for cheaper conflict-free combinations.")
+    if plan.affected_tasks:
+        out.append("- Affected tasks: " + ", ".join(t.title for t in plan.affected_tasks))
+    if approval:
+        out.append("\n" + approval_text(approval))
+    else:
+        out.append("\nNo compatible replacement was found in the shortlist. Try `find vendors` with live search.")
+    return "\n".join(out)
+
+
+def contingency_card(plan: ReplacementPlan, approval: Approval | None) -> ReviewCardPayload | None:
+    return approval_card(approval) if approval else None
+
+
+# -------------------------------------------------------------------- status
+def status_text(s: EventStatusSummary) -> str:
+    ctx = s.ctx
+    out = ["## Event status", brief_text(ctx.brief)]
+    sel = ctx.selected_vendors()
+    if sel:
+        out.append("### Selected vendors\n" + "\n".join(
+            f"- {_title(c)}: {v.name} [{v.provenance_label()}]" for c, v in sel.items()))
+    if ctx.bookings:
+        out.append("### Bookings\n" + "\n".join(f"- {b.vendor_name} ({b.category}): {b.status.value}" for b in ctx.bookings))
+    if ctx.pending_approvals:
+        out.append("### Pending approvals\n" + "\n".join(f"- `{a.approval_id}` {a.summary}" for a in ctx.pending_approvals))
+    if s.open_cancellations:
+        out.append("### Open cancellations\n" + "\n".join(f"- {c.vendor_name} ({c.status.value})" for c in s.open_cancellations))
+    if s.budget:
+        out.append(f"### Budget\nPlanned {usd(Decimal(s.budget['planned_vendor_total']))}, remaining "
+                   f"{usd(Decimal(s.budget['remaining']))}")
+    done = sum(1 for t in ctx.tasks if t.status.value == "done")
+    if ctx.tasks:
+        out.append(f"### Tasks\n{done}/{len(ctx.tasks)} done")
+    out.append(f"\n_{s.runs} module runs recorded ({s.failed_runs} failed). Say `history` for the execution log._")
+    return "\n\n".join(out)
+
+
+def history_text(runs) -> str:
+    out = ["## Execution history (agent_runs)", "| Module | Action | Status | Attempts | ms | Note |", "|---|---|---|---|---|---|"]
+    for r in runs[-25:]:
+        out.append(f"| {r.module} | {r.action} | {r.status.value} | {r.attempts} | {r.duration_ms} | {r.error or ''} |")
+    return "\n".join(out)
+
+
+HELP_TEXT = """## EventOS - your event planning operating system
+Describe your event to begin, e.g.:
+> I want to plan a romantic garden wedding in San Jose for 150 guests with a budget of $35,000 on June 12, 2027.
+
+Then you can say:
+- `plan everything` - vendors + compatibility + budget + tasks in one pass
+- `inspiration: <describe the look>` (or `sample inspiration`)
+- `find vendors` (add `live` or `demo`), `select <vendor>`
+- `check compatibility`, `budget`
+- `load sample quotes`, `compare catering quotes`, `quote from <vendor>: <paste quote>`
+- `negotiate catering`, `book venue`, `approve <id>` / `reject <id>`
+- `show tasks`, `done <task key>`
+- `simulate caterer cancellation`
+- `status`, `history`, `new event`, `use sample event`
+
+EventOS never books, pays or emails anyone without your explicit approval, and labels all demo/simulated data."""
