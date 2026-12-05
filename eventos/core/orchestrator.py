@@ -65,6 +65,7 @@ class CompatibilityOutcome:
     overall: CompatibilityStatus
     selections: dict[str, Vendor]
     prerequisites_run: list[str] = field(default_factory=list)
+    brief: EventBrief | None = None
 
 
 @dataclass
@@ -302,7 +303,7 @@ class EventOSCore:
         results = await run_step(self.repo, "compatibility", "evaluate", event_id,
                                  lambda: self.compat.evaluate(ctx.brief, selected))
         self.repo.save_compatibility(results)
-        return CompatibilityOutcome(results, overall_status(results), selected, ran)
+        return CompatibilityOutcome(results, overall_status(results), selected, ran, ctx.brief)
 
     def _feasible(self, brief: EventBrief):
         def check(selection: dict[str, Vendor]) -> tuple[bool, list[CompatibilityResult]]:

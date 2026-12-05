@@ -159,7 +159,7 @@ class MessageHandler:
             (r"\btask|timeline|checklist|to-?do|deadline", "tasks"),
             (r"\bhistory\b|\blog\b|\bruns\b", "history"),
             (r"plan (it|everything|all|my event)|full plan|end.to.end|run the plan|plan the (wedding|event)", "plan"),
-            (r"compatib|work together|conflict", "compatibility"),
+            (r"compatib|work together|conflict|enquir|inquir|verify", "compatibility"),
             (r"\bbudget\b|\bcost|\bspend|afford|how much", "budget"),
             (r"sample inspiration|demo inspiration", "sample_inspiration"),
             (r"inspiration|\bstyle\b|\blook\b|\bvibe|aesthetic|mood ?board|pinterest", "inspiration"),

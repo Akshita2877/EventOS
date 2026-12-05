@@ -97,3 +97,24 @@ def test_every_result_has_explanation_and_evidence():
     venue = v("Venue", "venue", **VENUE_OK)
     for r in CompatibilityEngine().evaluate(BRIEF, {"venue": venue}):
         assert r.explanation and r.evidence and r.vendor_names
+
+
+def test_verification_items_sorted_by_priority():
+    from eventos.agents.compatibility import rule_priority
+    from eventos.core.orchestrator import CompatibilityOutcome
+    from eventos.main_agent.formatters import compatibility_text
+
+    venue = v("Live Venue", "venue", source=DataSource.GOOGLE_PLACES)
+    cat = v("Live Cater", "catering", source=DataSource.GOOGLE_PLACES)
+    photo = v("Live Photo", "photography", source=DataSource.GOOGLE_PLACES)
+    selected = {"venue": venue, "catering": cat, "photography": photo}
+    results = CompatibilityEngine().evaluate(BRIEF, selected)
+    text = compatibility_text(CompatibilityOutcome(results, overall_status(results), selected, brief=BRIEF))
+    assert text.startswith("## Detailed Enquiry Required")
+    assert "Evidence:" not in text  # concise view
+    order = ["Venue capacity", "Outside caterers", "Caterer headcount", "Wheelchair access",
+             "Dietary menus", "Kitchen", "Venue end time", "Insurance", "Photo coverage"]
+    positions = [text.index(f"**{label}**") for label in order]
+    assert positions == sorted(positions)
+    assert rule_priority("venue_capacity") < rule_priority("insurance_decor") < rule_priority("photographer_timeline")
+    assert "Can you serve 150 guests?" in text and "vegetarian" in text

@@ -318,6 +318,42 @@ class CompatibilityEngine:
                 "Ask about overtime or choose another photographer.")
 
 
+# Highest priority first: deal-breakers that make the plan impossible, then guest
+# inclusion, then operations that can usually be worked around, then paperwork, then
+# schedule items that only cost extra.
+RULE_PRIORITY: tuple[str, ...] = (
+    "venue_selected",
+    "venue_capacity",
+    "external_catering",
+    "catering_capacity",
+    "venue_accessibility",
+    "dietary",
+    "kitchen",
+    "venue_curfew",
+    "setup_access",
+    "delivery_window",
+    "insurance",
+    "photographer_timeline",
+)
+_CATEGORY_ORDER = ("catering", "decor", "photography")
+
+
+def rule_base(rule: str) -> str:
+    """'setup_access_decor' -> 'setup_access'."""
+    for prefix in ("setup_access", "delivery_window", "insurance"):
+        if rule.startswith(prefix + "_"):
+            return prefix
+    return rule
+
+
+def rule_priority(rule: str) -> tuple[int, int]:
+    base = rule_base(rule)
+    rank = RULE_PRIORITY.index(base) if base in RULE_PRIORITY else len(RULE_PRIORITY)
+    suffix = rule[len(base) + 1 :] if rule != base else ""
+    sub = _CATEGORY_ORDER.index(suffix) if suffix in _CATEGORY_ORDER else 0
+    return rank, sub
+
+
 def overall_status(results: list[CompatibilityResult]) -> S:
     statuses = {r.status for r in results}
     if S.CONFLICT in statuses:

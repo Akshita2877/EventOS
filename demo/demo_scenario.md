@@ -13,7 +13,7 @@ Before recording:
 | 1b. | `The date is June 12, 2027. Colors are pastel pink, ivory and sage green. Some guests are vegetarian and gluten-free, and my grandmother uses a wheelchair.` | The brief is updated without repeating anything; status becomes `planning`. |
 | 2. Inspiration | `inspiration: soft romantic garden with blush peonies, garden roses, eucalyptus, candle lanterns and string lights` | The style profile and the per-category hints shared with discovery. |
 | 3. Discovery | `find vendors` (or `find vendors live`) | Labeled DEMO or LIVE results; Valley Feast is EXCLUDED (capacity 120 < 150); Willow Creek ranks first on theme but is not selected because of its 22:00 curfew. |
-| 4. Compatibility | `check compatibility` | 15 checks with evidence; the external-vendor fee is noted. Try `select Gilded Arch`, then `check compatibility`, to see a setup-time CONFLICT, then `select Petal & Vine`. |
+| 4. Detailed Enquiry Required | `check compatibility` | One-line summary (conflicts / to verify / clear), then conflicts to fix first and vendor questions ordered by priority. Try `select Gilded Arch`, then `check compatibility`, to see a setup-time conflict, then `select Petal & Vine`. Try `select Almaden` to see the ranked enquiry list. |
 | 5. Budget | `load sample quotes`, then `show the budget` | SIMULATED quotes; deterministic totals; **over budget by $1,910.30**; cheaper conflict-free combinations. |
 | 6. Quotes | `compare catering quotes` / `compare photography quotes` | Best value vs cheapest, and missing terms (e.g. Golden Hour has no cancellation terms). |
 | 7. Negotiation | `negotiate catering` | The draft stays within the approved allocation logic, and an approval is requested. |

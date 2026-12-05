@@ -25,7 +25,7 @@ async def test_conversation_flow(core):
     r = await h.handle(SENDER, "find vendors")
     assert "DEMO DATA" in r.text and "Rosewood" in r.text
     r = await h.handle(SENDER, "check compatibility")
-    assert "overall" in r.text
+    assert "Detailed Enquiry Required" in r.text and "clear" in r.text
     r = await h.handle(SENDER, "load sample quotes")
     assert "SIMULATED" in r.text
     r = await h.handle(SENDER, "what's the budget?")

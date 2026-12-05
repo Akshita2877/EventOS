@@ -18,6 +18,7 @@ from uagents_core.contrib.protocols.chat.cards import (
 )
 
 from eventos.agents.budget import BudgetReport
+from eventos.agents.compatibility import rule_base, rule_priority
 from eventos.agents.contingency import ReplacementPlan
 from eventos.agents.coordination import CoordinationReport
 from eventos.agents.event_understanding import UnderstandingResult
@@ -180,21 +181,116 @@ def vendor_carousel(o: DiscoveryOutcome) -> CarouselCardPayload | None:
 
 
 # ------------------------------------------------------------- compatibility
+CHECK_LABELS = {
+    "venue_selected": "Venue not chosen",
+    "venue_capacity": "Venue capacity",
+    "external_catering": "Outside caterers",
+    "catering_capacity": "Caterer headcount",
+    "venue_accessibility": "Wheelchair access",
+    "dietary": "Dietary menus",
+    "kitchen": "Kitchen",
+    "venue_curfew": "Venue end time",
+    "setup_access": "Setup time",
+    "delivery_window": "Delivery times",
+    "insurance": "Insurance",
+    "photographer_timeline": "Photo coverage",
+}
+# (question when the venue's info is missing, question when the other vendor's is missing)
+ENQUIRY_QUESTIONS: dict[str, tuple[str, str | None]] = {
+    "venue_selected": ("Choose a venue so venue checks can run.", None),
+    "venue_capacity": ("What is your seated capacity?", None),
+    "external_catering": ("Are outside caterers allowed? Any fee?", None),
+    "catering_capacity": ("Can you serve {guests} guests?", None),
+    "venue_accessibility": ("Step-free access and accessible restrooms?", None),
+    "dietary": ("Do you offer {diets} menus?", None),
+    "kitchen": ("Is there a kitchen the caterer can use?", "Do you need a venue kitchen?"),
+    "venue_curfew": ("What is the latest end time?", None),
+    "setup_access": ("How many hours of setup access before the event?", "How many setup hours do you need?"),
+    "delivery_window": ("What are your delivery / load-in hours?", "What are your delivery hours?"),
+    "insurance": ("Do you require vendor insurance?", "Can you send a certificate of insurance?"),
+    "photographer_timeline": ("How many hours of coverage are included?", None),
+}
+
+
+def _check_label(rule: str) -> str:  # used for conflicts
+    base = rule_base(rule)
+    label = CHECK_LABELS.get(base, base.replace("_", " ").title())
+    if base != rule:
+        label += f" ({_title(rule[len(base) + 1:]).lower()})"
+    return label
+
+
+def _enquiry(r, guests: int | None, diets: str) -> tuple[str, str, str, str]:
+    """Return (label, target, question, category) for a NEEDS_VERIFICATION result."""
+    base = rule_base(r.rule)
+    label = CHECK_LABELS.get(base, base.replace("_", " ").title())
+    category = _title(r.rule[len(base) + 1:]).lower() if base != r.rule else ""
+    if base == "venue_selected":
+        return label, "", ENQUIRY_QUESTIONS[base][0], category
+    target = r.evidence.split(":", 1)[0] if ":" in r.evidence else (r.vendor_names[0] if r.vendor_names else "vendor")
+    venue_q, vendor_q = ENQUIRY_QUESTIONS.get(base, (r.follow_up or r.explanation, None))
+    asking_other = vendor_q is not None and len(r.vendor_names) > 1 and target == r.vendor_names[1]
+    question = (vendor_q if asking_other else venue_q).format(
+        guests=guests or "all your", diets=diets or "the required")
+    return label, target, question, category
+
+
 def compatibility_text(o: CompatibilityOutcome) -> str:
-    out = [f"## Compatibility check - overall: **{o.overall.value}**"]
+    guests = o.brief.guest_count if o.brief else None
+    diets = ", ".join(o.brief.dietary_requirements) if o.brief else ""
+    ranked = sorted(o.results, key=lambda r: rule_priority(r.rule))
+    conflicts = [r for r in ranked if r.status == CompatibilityStatus.CONFLICT]
+    verify = [r for r in ranked if r.status == CompatibilityStatus.NEEDS_VERIFICATION]
+    clear = [r for r in ranked if r.status == CompatibilityStatus.COMPATIBLE]
+
+    plural = "s" if len(conflicts) != 1 else ""
+    out = ["## Detailed Enquiry Required",
+           f"**{len(conflicts)} conflict{plural} · {len(verify)} to verify · {len(clear)} clear**"]
     if o.prerequisites_run:
-        out.append(f"_Ran prerequisites first: {', '.join(o.prerequisites_run)}._")
-    out.append("Selected: " + "; ".join(f"{_title(c)}: {v.name}" for c, v in o.selections.items()))
-    order = {CompatibilityStatus.CONFLICT: 0, CompatibilityStatus.NEEDS_VERIFICATION: 1, CompatibilityStatus.COMPATIBLE: 2}
-    for r in sorted(o.results, key=lambda r: order[r.status]):
-        line = f"- [{STATUS_MARK[r.status]}] **{r.rule.replace('_', ' ')}** - {r.explanation}"
-        line += f"\n    Evidence: {r.evidence}"
-        if r.follow_up and r.status != CompatibilityStatus.COMPATIBLE:
-            line += f"\n    Follow-up: {r.follow_up}"
-        elif r.follow_up:
-            line += f"\n    Note: {r.follow_up}"
-        out.append(line)
-    out.append("\nNext: `budget`")
+        out.append(f"_Found vendors first ({', '.join(o.prerequisites_run)})._")
+
+    if conflicts:
+        out.append("\n### Fix first")
+        for i, r in enumerate(conflicts, 1):
+            fix = f" → {r.follow_up}" if r.follow_up else ""
+            out.append(f"{i}. **{_check_label(r.rule)}**: {r.explanation}{fix}")
+
+    if verify:
+        # Same question to the same vendor is asked once; categories are merged.
+        merged: dict[tuple[str, str], list] = {}
+        for r in verify:
+            label, target, question, category = _enquiry(r, guests, diets)
+            entry = merged.setdefault((target, question), [label, []])
+            if category:
+                entry[1].append(category)
+        out.append("\n### Ask vendors (most important first)")
+        for i, ((target, question), (label, cats)) in enumerate(merged.items(), 1):
+            scope = f" ({', '.join(cats)})" if cats else ""
+            who = f"ask {target}: " if target else ""
+            out.append(f"{i}. **{label}**{scope}: {who}{question}")
+
+    if clear:
+        counts: dict[str, int] = {}
+        for r in clear:
+            label = CHECK_LABELS.get(rule_base(r.rule), r.rule)
+            counts[label] = counts.get(label, 0) + 1
+        items = ", ".join(f"{k} (x{n})" if n > 1 else k for k, n in counts.items())
+        out.append(f"\n**All clear:** {items}")
+
+    extras = [r for r in o.results if r.extra_cost and r.status == CompatibilityStatus.COMPATIBLE]
+    if extras:
+        out.append("**Extra costs:** " + ", ".join(
+            f"{usd(r.extra_cost)} {r.cost_label} ({r.vendor_names[0]})" for r in extras) + ", added to budget")
+
+    footer = []
+    sources = sorted({v.provenance_label() for v in o.selections.values()})
+    if sources:
+        footer.append("Based on " + " + ".join(sources))
+    if any(rule_base(r.rule) in ("venue_curfew", "photographer_timeline") for r in o.results):
+        footer.append("times assume a 16:00-23:00 reception")
+    if footer:
+        out.append(f"\n_{'; '.join(footer)}._")
+    out.append("Next: `budget`")
     return "\n".join(out)
 
 
